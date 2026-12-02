@@ -12,7 +12,7 @@ A small distributed **job runner** in C for Ubuntu Linux: `client` submits shell
 
 | # | Component | Owner |
 |---|-----------|-------|
-| 1 | Protocol and client | Islam |
+| 1 | Protocol, client and server | Islam |
 | 2 | Scheduler and policy | Amir |
 | 3 | Worker and limits | Mirakbar |
 | 4 | Durability and recovery | Abdulloh |
@@ -39,8 +39,8 @@ Id задач начинаются с номера команды: `T12-1`, `T12
 
 | # | Component | Owner | Ветка | Файлы |
 |---|-----------|-------|-------|-------|
-| 1 | Protocol and client | Islam | `protocol-client` | `src/protocol.h`, `src/protocol.c`, `src/client.c`, `docs/protocol.md` |
-| 2 | Scheduler and policy | Amir | `scheduler` | `src/scheduler.h`, `src/scheduler.c`, `src/server.c` |
+| 1 | Protocol, client and server | Islam | `protocol-client` | `src/protocol.h`, `src/protocol.c`, `src/client.c`, `src/server.h`, `src/server.c`, `docs/protocol.md`, `docs/server.md` |
+| 2 | Scheduler and policy | Amir | `scheduler` | `src/scheduler.h`, `src/scheduler.c` |
 | 3 | Worker and limits | Mirakbar | `worker` | `src/worker.c` |
 | 4 | Durability and recovery | Abdulloh | `durability` | `src/jobs.h`, `src/jobs.c` |
 | 5 | Operations and report | Jamoliddin | `ops-report` | `Makefile`, `README.md`, `.gitignore`, `report.pdf` |
@@ -48,10 +48,10 @@ Id задач начинаются с номера команды: `T12-1`, `T12
 
 Что именно делает каждый:
 
-1. **Islam — протокол и клиент.** Формат сообщений между программами (названия, поля, ответы с ошибками) и функции отправки и чтения строк (`send_line`, `recv_line`), которыми пользуются все. Отдельно — как заканчивается ответ на `fetch`. Плюс программа `client`. **Первым делом пишет `docs/protocol.md`**: от него зависят все остальные.
-2. **Amir — планировщик.** Главный цикл сервера (`accept`, обслуживание 8 клиентов одновременно), очередь задач, учёт свободных слотов у worker. Политика: сначала FIFO, потом вторая (например, priority with aging). Trace (лог реального запуска), который доказывает, что политика работает.
+1. **Islam — протокол и клиент.** Формат сообщений между программами (названия, поля, ответы с ошибками) и функции отправки и чтения строк (`send_line`, `recv_line`), которыми пользуются все. Отдельно — как заканчивается ответ на `fetch`. Плюс программа `client`. **Первым делом пишет `docs/protocol.md`**: от него зависят все остальные. С 2 декабря также **сервер** (`src/server.c`, `src/server.h`, устройство — `docs/server.md`): потоки, `accept` и обслуживание 8+ клиентов одновременно, сессии worker, учёт свободных слотов, диспетчер (когда отдать задачу), ожидание подтверждения `cancel`, `SIGTERM`.
+2. **Amir — планировщик.** Политика: функция `sched_next()` в `src/scheduler.c` решает, **какая** задача из очереди идёт следующей (договор — `docs/server.md` §3.2). Сначала FIFO, потом вторая (например, priority with aging). Trace (лог реального запуска), который доказывает, что политика работает.
 3. **Mirakbar — worker.** `fork`, `exec`, pipe для вывода, таймаут (убить всю группу процессов), причина смерти задачи (`KILLED TIMEOUT` / `CANCELLED` / `KILLED SIGNAL n`), отсутствие zombie-процессов, корректный выход по `SIGTERM`.
-4. **Abdulloh — надёжность.** Таблица задач и их состояния, одна функция `set_state()` для любой смены состояния, `cancel`, обработка ухода worker. Part 2: журнал `jobs.log` (через данный нам `journal.h`) и восстановление таблицы при рестарте; вывод задач в `out/`.
+4. **Abdulloh — надёжность.** Таблица задач и их состояния (`src/jobs.c`, договор с сервером — `docs/server.md` §3.1), одна функция `jobs_set_state()` для любой смены состояния, сохранение вывода в `out/`. Part 2: журнал `jobs.log` (через данный нам `journal.h`) и восстановление таблицы при рестарте.
 5. **Jamoliddin — сборка и отчёт.** `Makefile` (команда `make` собирает всё на чистой Ubuntu), порядок в репозитории, `report.pdf` (до 4 страниц, 6 разделов).
 6. **Bulat — тесты.** Скрипт «8 клиентов одновременно», скрипт, который сам прогоняет тесты 1–13, проверки на zombie-процессы и утечки file descriptors.
 
@@ -66,12 +66,13 @@ README.md                     Jamoliddin (лидер правит таблицу
   pull_request_template.md    шаблон Pull Request
 docs/
   protocol.md                 Islam
+  server.md                   Islam (устройство сервера и договор с jobs.h / scheduler.h)
 src/
   net.h                       дан преподавателем, НЕ МЕНЯТЬ
   journal.h                   дан преподавателем, НЕ МЕНЯТЬ
   protocol.h / protocol.c     Islam
   client.c                    Islam
-  server.c                    Amir
+  server.h / server.c         Islam
   scheduler.h / scheduler.c   Amir
   jobs.h / jobs.c             Abdulloh
   worker.c                    Mirakbar
@@ -93,8 +94,8 @@ report.pdf                    Jamoliddin (в конце)
 ## Как начать (один раз)
 
 ```sh
-git clone https://github.com/islamgeniy/<repo>.git
-cd <repo>
+git clone https://github.com/islamgeniy/os_term_project.git
+cd os_term_project
 git switch <моя-ветка>                     # например: git switch worker
 git config commit.template .gitmessage     # включить шаблон коммита
 git config pull.rebase false
@@ -163,7 +164,7 @@ make clean                                # удаляет их
 
 - `src/net.h` и `src/journal.h` даны преподавателем и лежат **без изменений**. Details 2 §8: `src/journal.h` должен быть именно данным файлом, без правок. Его берём с eClass (Details 2 §3).
 - `journal.h` не требует ничего, кроме `build-essential`. **Не добавляйте `-std=c99`** в флаги компилятора (Details 2 §3).
-- Сервер может использовать `server_listen` из `net.h`: в ней уже включён `SO_REUSEADDR`.
+- Сервер использует `server_listen` из `net.h`: в ней уже включён `SO_REUSEADDR`. `server_accept` **не** используется: при любой ошибке `accept` (например, `EINTR`) она завершает программу, поэтому в `server.c` свой цикл `accept`.
 - Клиент и все чтения и записи по сети используют функции из `src/protocol.c`. Причины (подробно в `docs/protocol.md` §6): `client_connect` при ошибке делает `exit(1)`, а контракт требует код 3; `read_line` принимает оборванную строку за целое сообщение.
 
 ## Использование AI (AI disclosure)
@@ -172,7 +173,7 @@ make clean                                # удаляет их
 
 <!-- Держать этот список честным и актуальным до сдачи. -->
 - Инструмент: Claude (Anthropic) — помощник для обучения и написания кода.
-- Для чего использовался: черновики документации (`README.md`, `docs/protocol.md`), черновик кода протокола и клиента (`src/protocol.*`, `src/client.c`), объяснения тем курса.
+- Для чего использовался: черновики документации (`README.md`, `docs/protocol.md`), черновик кода протокола и клиента (`src/protocol.*`, `src/client.c`), черновик сервера (`src/server.*`, `docs/server.md`), объяснения тем курса.
 - Каждый владелец компонента разобрал свой код и может объяснить и изменить его на защите.
 
 ## Сроки
