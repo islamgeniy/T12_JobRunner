@@ -20,6 +20,10 @@
 #define MAX_CMD    3800                 /* job command, fits into a journal line */
 #define MAX_OUTPUT (16 * 1024 * 1024)   /* captured job output, bytes */
 
+/* Every job id is this prefix plus a number: T12-1, T12-2, ...
+ * (docs/protocol.md §1; 12 is our registered team number). */
+#define JOB_ID_PREFIX "T12-"
+
 /* Makes a write to a closed socket return -1 (EPIPE) instead of killing
  * the process with SIGPIPE. Call once at the start of main.
  * Returns 0 on success, -1 on error. */
