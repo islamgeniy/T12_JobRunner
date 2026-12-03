@@ -12,8 +12,8 @@
 ## Как начать (один раз)
 
 ```sh
-git clone https://github.com/islamgeniy/os_term_project.git
-cd os_term_project
+git clone https://github.com/islamgeniy/T12_JobRunner.git
+cd T12_JobRunner
 git switch <моя-ветка>                     # например: git switch worker
 git config commit.template .gitmessage     # включить шаблон коммита
 git config pull.rebase false

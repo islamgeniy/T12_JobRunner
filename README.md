@@ -55,7 +55,7 @@ Server unreachable: `client: cannot connect to <host>:<port>` on stderr, exit co
 ## Course files: `net.h` and `journal.h`
 
 - `src/net.h` and `src/journal.h` are given by the course and kept **unchanged** (Details 2 §8).
-- Do **not** add `-std=c99` to the compiler flags: `journal.h` uses `fsync` and `ftruncate`, which strict C99 mode hides (Details 2 §3).
+- Do **not** add `-std=c99` to the compiler flags (Details 2 §3): strict C99 mode hides `ftruncate`, which `journal.h` uses. GCC 13 on Ubuntu 24.04 then warns about an implicit declaration; GCC 14 and later stop with an error.
 - The server uses `server_listen` from `net.h` (it sets `SO_REUSEADDR`). It does **not** use `server_accept`, which exits the program on any `accept` error such as `EINTR`.
 - Network reads and writes go through `src/protocol.c`: `client_connect` exits with 1 where the contract needs 3, and `read_line` takes a half line for a whole message (details in `docs/protocol.md` §6).
 
@@ -66,6 +66,8 @@ Server unreachable: `client: cannot connect to <host>:<port>` on stderr, exit co
 | [OWNERS.md](OWNERS.md) | who owns which files and branch, what each owner delivers, repository layout |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | branches, commits, pull requests, git cheat sheet (in Russian, for the team) |
 | [SCHEDULE.md](SCHEDULE.md) | team milestones and course deadlines |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | how the team works together; academic integrity |
+| [SECURITY.md](SECURITY.md) | the server runs any command: where it is safe to run it; how to report a problem |
 | [docs/protocol.md](docs/protocol.md) | wire format between client, server and worker; journal line format |
 | [docs/server.md](docs/server.md) | server threads and locking; the contract with `jobs.h` and `scheduler.h` |
 

@@ -1,10 +1,11 @@
 # SOC 3010 Operating Systems — Term Project Report
 
 **Team 12** · Team leader: Islam · Repository: `https://github.com/islamgeniy/T12_JobRunner`\
-Commit described by this report: `TODO(Jamoliddin): git log -1 --format=%h of the uploaded commit`
+Code described by this report: commit `TODO(Jamoliddin): hash of the last CODE commit before report.pdf is added` (the report cannot name the commit that contains it)
 
 <!--
-  DRAFT v0.1 (Jamoliddin, 2 Dec 2026).
+  DRAFT v0.2 (Jamoliddin, 2 Dec 2026; updated by Islam, 3 Dec 2026: the server moved to Islam
+  and uses threads, function names follow docs/server.md, owners table follows OWNERS.md).
   Rules from Details 2 §5: one PDF named report.pdf in the repo root, AT MOST 4 PAGES,
   exactly these six headings in this order, written from what we BUILT, not what we hoped.
   Every "> TODO" block below must be gone before export. Check the page count after export.
@@ -13,25 +14,30 @@ Commit described by this report: `TODO(Jamoliddin): git log -1 --format=%h of th
 ## 1. Design in one diagram
 
 ```
-  Machine A: ./server 5000             Machine B: ./worker <A's IP> 5000 K
- +------------------------------+     +----------------------------------+
- | job table --> scheduler      |<----| HELLO K   (worker connects once) |
- |  (set_state)  (policy picks  |---->| RUN id timeout cmd               |
- |      |         next QUEUED)  |     |   fork, setpgid, stdout -> pipe, |
- |      | journal line FIRST    |     |   exec /bin/sh -c cmd            |
- |      v                       |     |   timer / cancel:                |
- | jobs.log      out/<id>       |<----|     kill(-pgid, SIGKILL)         |
- +------------------------------+     | REPORT id n state + n bytes      |
-        ^                             +----------------------------------+
+  Machine A: ./server 5000                     Machine B: ./worker <A's IP> 5000 K
+ +--------------------------------------+     +----------------------------------+
+ | main: replay jobs.log, then accept() |     |                                  |
+ | one thread per connection:           |<----| HELLO K   (worker connects once) |
+ |   client: one request, one reply     |     |                                  |
+ |   worker: reads REPORT / BYE         |<----| REPORT id n state + n bytes      |
+ | dispatcher thread:                   |---->| RUN id timeout cmd               |
+ |   sched_next() picks WHICH job,      |     |   fork, setpgid, stdout -> pipe, |
+ |   free worker slot decides WHEN      |     |   exec /bin/sh -c cmd            |
+ | job table + workers[] under          |---->| CANCEL id                        |
+ |   one mutex (table_lock)             |     |   kill(-pgid, SIGKILL)           |
+ |   | journal line FIRST               |     +----------------------------------+
+ |   v                                  |
+ | jobs.log           out/<id>          |
+ +--------------------------------------+
+        ^
         | TCP: one request, one reply, close
   ./client <host> 5000 submit | status | cancel | fetch   (either machine)
 ```
 
 - **Programs and machines.** `server` runs on machine A; one or more `worker`s run on machine B (at the fair: two VMs with bridged networking, or two laptops). `client` can run on either machine.
 - **Connections.** Client → server: a short TCP connection per command. Worker → server: one long TCP connection, opened by the worker, so the server needs no list of workers.
+- **Threads.** The server uses one thread per connection plus one dispatcher thread. One mutex (`table_lock`) protects the job table, the worker slots and every write to a worker socket; a condition variable wakes the dispatcher when a job or a slot appears. A client that says nothing is closed after 30 s and never blocks the others. Details: `docs/server.md`.
 - **State.** The job table lives **only in the server**. The journal `jobs.log` and the job outputs `out/<id>` live in the directory the server was started from. The worker keeps nothing after it reports.
-
-> TODO(Jamoliddin): check against the real code: threads or processes in the server? (Amir). Optionally redraw the diagram in draw.io / LibreOffice Draw.
 
 ## 2. The protocol
 
@@ -49,13 +55,15 @@ Every message is one line ending in `\n`, words separated by one space, read in 
 | `REPORT` | `<id> <nbytes> <state>` + `nbytes` bytes of output | worker → server | none |
 | `BYE` | — | worker → server (on SIGTERM, after all `REPORT`s) | none |
 
+Anything the server does not understand gets `ERR bad request`. For a `RUNNING` job the server sends `CANCEL` to its worker and answers the client only after the worker's `REPORT` (at most 5 s), so the job is really dead when the client prints `CANCELLED`.
+
 **Replies to the client.** The first word decides the client's exit code and stream; the rest of the line is printed as it is: `OK` → stdout, 0 · `NO` → stdout (stderr for `FETCH`), 1 · `UNKNOWN` → stdout, 2 · `ERR` → stderr, 4. Connection refused → `client: cannot connect to <host>:<port>` on stderr, exit 3.
 
 **How the answer to `fetch` ends.** With a length prefix: the header line `OK <nbytes>` is followed by exactly `nbytes` raw bytes and nothing else, so output with many lines or no final `\n` arrives byte for byte. `recv_line` reads the header one byte at a time, so it never swallows output bytes; `recv_bytes` then reads exactly `nbytes`. `REPORT` uses the same framing.
 
 ## 3. The policy and a trace that proves it
 
-> TODO(Amir): two sentences, the final policy. README plan: FIFO first, then **priority with aging**: highest priority (9) first, default 0; a job gains +1 priority for every N seconds it waits, so a priority-0 job cannot starve. Give the real N and the exact rule from `scheduler.c`.
+> TODO(Amir): two sentences, the final policy. OWNERS.md plan: FIFO first, then **priority with aging**: highest priority (9) first, default 0; a job gains +1 priority for every N seconds it waits, so a priority-0 job cannot starve. Give the real N and the exact rule from `scheduler.c`.
 
 **Trace.** Real run on TODO-date, worker with K = 1, server log `server.log`, unedited lines:
 
@@ -81,12 +89,12 @@ STATE  <id> <state>                          STATE T12-7 RUNNING
                                              STATE T12-7 DONE 0
 ```
 
-**Write first, then answer.** Every change goes through `set_state()`: `journal_append` (which calls `fsync`) → change the table → answer the client / send `RUN`. If `journal_append` fails, nothing changes and the client gets `ERR journal`. A finished job's output is written to `out/<id>` **before** its final `STATE` line.
+**Write first, then answer.** Every change goes through one function, `jobs_set_state()` (a new job through `jobs_submit()`): `journal_append` (which calls `fsync`) → change the table → answer the client / send `RUN`. Both run with `table_lock` held, so the order of the lines in the file is the order of the changes (Details 2 §3). If `journal_append` fails, the change is not made; for a `SUBMIT` the client gets `ERR journal`. A finished job's output is written to `out/<id>` **before** its final `STATE` line.
 
 **What the server does at restart, in order:**
 
 1. `journal_read_open("jobs.log")` — no file means an empty table.
-2. For every line, `apply()` it: it only changes the table and never writes to the journal; an unknown line is skipped.
+2. For every line, `apply()` it (inside `jobs_init()`): it only changes the table and never writes to the journal; an unknown line is skipped.
 3. `journal_read_close`.
 4. Every job still `RUNNING` goes back to `QUEUED` (it will run again from the start).
 5. The next id = the highest number seen + 1, so no id is issued twice.
@@ -121,11 +129,11 @@ TODO — the real log / terminal lines that showed the problem
 
 | # | Component | Owner | Files |
 |---|---|---|---|
-| 1 | Protocol and client | Islam (team leader) | `src/protocol.h`, `src/protocol.c`, `src/client.c`, `docs/protocol.md` |
-| 2 | Scheduler and policy | Amir | `src/scheduler.h`, `src/scheduler.c`, `src/server.c` |
+| 1 | Protocol, client and server | Islam (team leader) | `src/protocol.h`, `src/protocol.c`, `src/client.c`, `src/server.h`, `src/server.c`, `docs/protocol.md`, `docs/server.md` |
+| 2 | Scheduler and policy | Amir | `src/scheduler.h`, `src/scheduler.c` |
 | 3 | Worker and limits | Mirakbar | `src/worker.c` |
 | 4 | Durability and recovery | Abdulloh | `src/jobs.h`, `src/jobs.c` |
 | 5 | Operations and report | Jamoliddin | `Makefile`, `README.md`, `.gitignore`, `report.pdf` |
 | 6 | Testing and load | Bulat | `tests/*.sh` |
 
-This table agrees with `README.md`. `src/net.h` and `src/journal.h` are the course files, unchanged.
+This table agrees with `README.md` and `OWNERS.md`. `src/net.h` and `src/journal.h` are the course files, unchanged.
