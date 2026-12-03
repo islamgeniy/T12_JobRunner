@@ -20,6 +20,10 @@
 #define MAX_CMD    3800                 /* job command, fits into a journal line */
 #define MAX_OUTPUT (16 * 1024 * 1024)   /* captured job output, bytes */
 
+/* Allowed values of SUBMIT fields (docs/protocol.md §2.1). */
+#define MAX_TIMEOUT  1000000            /* seconds; the minimum is 1 */
+#define MAX_PRIORITY 9                  /* 0 (default, lowest) .. 9 (highest) */
+
 /* Every job id is this prefix plus a number: T12-1, T12-2, ...
  * (docs/protocol.md §1; 12 is our registered team number). */
 #define JOB_ID_PREFIX "T12-"
@@ -66,5 +70,11 @@ int recv_bytes(int fd, void *out, size_t n);
  * Rejects "", "10abc", overflow and out-of-range values.
  * Returns 0 and stores the value in *out, or -1 if s is not valid. */
 int parse_long(const char *s, long min, long max, long *out);
+
+/* Splits a message in place at its first space:
+ *   char *rest = cut_word(line);   "STATUS T12-7" -> line "STATUS", rest "T12-7"
+ * Returns the text after the space, or NULL if there is no space
+ * (then line is left unchanged). */
+char *cut_word(char *line);
 
 #endif /* PROTOCOL_H */
