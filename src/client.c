@@ -25,10 +25,8 @@ enum {
     EXIT_USAGE     = 4    /* bad arguments, or ERR from the server */
 };
 
-/* Server address from argv[1] and argv[2]; set once in main. */
-static const char *host, *port;
+#define MAX_ID_LEN 64     /* longer text cannot be one of our ids */
 
-/* Prints the correct way to run the program to stderr. */
 static void usage(void)
 {
     fprintf(stderr,
@@ -44,12 +42,12 @@ static int fail_connection(const char *what)
     return EXIT_NOCONNECT;
 }
 
-/* Checks that an id is one word: 1..64 bytes, no spaces, no control
- * characters. Returns 1 if valid, 0 if not. */
-static int valid_id(const char *id)
+/* An id is one word: 1..MAX_ID_LEN bytes, no spaces, no control characters. */
+static int is_valid_id(const char *id)
 {
     size_t n = strlen(id);
-    if (n == 0 || n > 64)
+
+    if (n == 0 || n > MAX_ID_LEN)
         return 0;
     for (size_t i = 0; i < n; i++)
         if ((unsigned char)id[i] <= ' ')
@@ -57,54 +55,65 @@ static int valid_id(const char *id)
     return 1;
 }
 
-/* Checks the command-line arguments and turns them into one request line:
- *   submit "cmd" 5 2  ->  "SUBMIT 5 2 cmd"
- *   status T12-1      ->  "STATUS T12-1"   (same for cancel / fetch)
- * Writes it into req. Returns 0, or -1 on bad arguments. */
-static int build_request(int argc, char **argv, char *req, size_t size)
+/* "status" -> "STATUS", "cancel" -> "CANCEL", "fetch" -> "FETCH";
+ * NULL for any other verb. */
+static const char *wire_verb_for_id_request(const char *verb)
 {
-    const char *verb = argv[3];
+    static const char *const verbs[][2] = {
+        { "status", "STATUS" }, { "cancel", "CANCEL" }, { "fetch", "FETCH" },
+    };
 
-    if (strcmp(verb, "submit") == 0) {
-        long timeout, priority = 0;
-        const char *cmd;
+    for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++)
+        if (strcmp(verb, verbs[i][0]) == 0)
+            return verbs[i][1];
+    return NULL;
+}
 
-        if (argc != 6 && argc != 7)
-            return -1;
-        cmd = argv[4];
-        if (cmd[0] == '\0' || strlen(cmd) > MAX_CMD || strchr(cmd, '\n') != NULL) {
-            fprintf(stderr, "client: command must be 1..%d bytes, without newlines\n", MAX_CMD);
-            return -1;
-        }
-        if (parse_long(argv[5], 1, 1000000, &timeout) != 0) {
-            fprintf(stderr, "client: timeout must be a whole number of seconds >= 1\n");
-            return -1;
-        }
-        if (argc == 7 && parse_long(argv[6], 0, 9, &priority) != 0) {
-            fprintf(stderr, "client: priority must be 0..9\n");
-            return -1;
-        }
-        /* the command is the LAST field: the rest of the line */
-        snprintf(req, size, "SUBMIT %ld %ld %s", timeout, priority, cmd);
-        return 0;
+/* submit "<command>" <timeout> [priority]  ->  "SUBMIT <timeout> <priority> <command>"
+ * argv points at the command. Returns 0, or -1 (and says why) on bad arguments. */
+static int build_submit(int argc, char **argv, char *req, size_t size)
+{
+    const char *cmd;
+    long timeout, priority = 0;
+
+    if (argc != 2 && argc != 3)
+        return -1;
+    cmd = argv[0];
+    if (cmd[0] == '\0' || strlen(cmd) > MAX_CMD || strchr(cmd, '\n') != NULL) {
+        fprintf(stderr, "client: command must be 1..%d bytes, without newlines\n", MAX_CMD);
+        return -1;
     }
-
-    if (strcmp(verb, "status") == 0 || strcmp(verb, "cancel") == 0 ||
-        strcmp(verb, "fetch") == 0) {
-        if (argc != 5 || !valid_id(argv[4]))
-            return -1;
-        /* verb in upper case on the wire: STATUS / CANCEL / FETCH */
-        snprintf(req, size, "%s %s",
-                 verb[0] == 's' ? "STATUS" : verb[0] == 'c' ? "CANCEL" : "FETCH",
-                 argv[4]);
-        return 0;
+    if (parse_long(argv[1], 1, MAX_TIMEOUT, &timeout) != 0) {
+        fprintf(stderr, "client: timeout must be a whole number of seconds >= 1\n");
+        return -1;
     }
+    if (argc == 3 && parse_long(argv[2], 0, MAX_PRIORITY, &priority) != 0) {
+        fprintf(stderr, "client: priority must be 0..%d\n", MAX_PRIORITY);
+        return -1;
+    }
+    /* the command is the LAST field: the rest of the line */
+    snprintf(req, size, "SUBMIT %ld %ld %s", timeout, priority, cmd);
+    return 0;
+}
 
-    return -1;                          /* unknown verb */
+/* Turns the verb and its arguments into one request line in req.
+ * Returns 0, or -1 on bad arguments. */
+static int build_request(const char *verb, int argc, char **argv, char *req, size_t size)
+{
+    const char *wire_verb;
+
+    if (strcmp(verb, "submit") == 0)
+        return build_submit(argc, argv, req, size);
+
+    wire_verb = wire_verb_for_id_request(verb);
+    if (wire_verb == NULL || argc != 1 || !is_valid_id(argv[0]))
+        return -1;
+    snprintf(req, size, "%s %s", wire_verb, argv[0]);
+    return 0;
 }
 
 /* After "OK <nbytes>" to FETCH: copies exactly nbytes of job output from
- * the socket to stdout in 64 KB chunks. Returns 0, or 3 on any problem. */
+ * the socket to stdout. Returns 0, or 3 on any problem. */
 static int copy_output(int fd, const char *nbytes_text)
 {
     char chunk[65536];
@@ -124,28 +133,57 @@ static int copy_output(int fd, const char *nbytes_text)
     return EXIT_OK;
 }
 
+/* Prints the reply "WORD rest" where the contract wants it and returns
+ * the exit code that matches WORD. For FETCH the output follows on fd. */
+static int show_reply(int fd, char *reply, int is_fetch)
+{
+    char *text = cut_word(reply);
+
+    if (text == NULL)
+        text = "";
+
+    if (strcmp(reply, "OK") == 0) {
+        if (is_fetch)
+            return copy_output(fd, text);       /* text is <nbytes> */
+        printf("%s\n", text);
+        return EXIT_OK;
+    }
+    if (strcmp(reply, "NO") == 0) {
+        fprintf(is_fetch ? stderr : stdout, "%s\n", text);
+        return EXIT_NO;
+    }
+    if (strcmp(reply, "UNKNOWN") == 0) {
+        printf("%s\n", text);
+        return EXIT_UNKNOWN;
+    }
+    if (strcmp(reply, "ERR") == 0) {
+        fprintf(stderr, "client: server error: %s\n", text);
+        return EXIT_USAGE;
+    }
+    return fail_connection("bad reply from server");
+}
+
 /* Whole client: check args -> connect -> send one request -> read one
  * reply -> print it -> exit with the code that matches the first word. */
 int main(int argc, char **argv)
 {
     char req[MAX_LINE], reply[MAX_LINE];
-    int fd, is_fetch;
+    const char *host, *port, *verb;
+    int fd, code;
 
     /* Writing to a socket the server closed must return -1, not kill us. */
     if (ignore_sigpipe() == -1) {
         perror("sigaction");
         return EXIT_USAGE;
     }
-
     if (argc < 4) {
         usage();
         return EXIT_USAGE;
     }
     host = argv[1];
     port = argv[2];
-    is_fetch = strcmp(argv[3], "fetch") == 0;
-
-    if (build_request(argc, argv, req, sizeof req) != 0) {
+    verb = argv[3];
+    if (build_request(verb, argc - 4, argv + 4, req, sizeof req) != 0) {
         usage();
         return EXIT_USAGE;
     }
@@ -156,43 +194,12 @@ int main(int argc, char **argv)
         return EXIT_NOCONNECT;
     }
 
-    if (send_line(fd, "%s", req) != 0) {
-        close(fd);
-        return fail_connection("cannot send request");
-    }
-
-    if (recv_line(fd, reply, sizeof reply) != 1) {
-        close(fd);
-        return fail_connection("no reply from server");
-    }
-
-    /* Split "WORD rest of line" */
-    char *text = strchr(reply, ' ');
-    if (text != NULL)
-        *text++ = '\0';
+    if (send_line(fd, "%s", req) != 0)
+        code = fail_connection("cannot send request");
+    else if (recv_line(fd, reply, sizeof reply) != 1)
+        code = fail_connection("no reply from server");
     else
-        text = "";
-
-    int code;
-    if (strcmp(reply, "OK") == 0) {
-        if (is_fetch)
-            code = copy_output(fd, text);       /* text is <nbytes> */
-        else {
-            printf("%s\n", text);
-            code = EXIT_OK;
-        }
-    } else if (strcmp(reply, "NO") == 0) {
-        fprintf(is_fetch ? stderr : stdout, "%s\n", text);
-        code = EXIT_NO;
-    } else if (strcmp(reply, "UNKNOWN") == 0) {
-        printf("%s\n", text);
-        code = EXIT_UNKNOWN;
-    } else if (strcmp(reply, "ERR") == 0) {
-        fprintf(stderr, "client: server error: %s\n", text);
-        code = EXIT_USAGE;
-    } else {
-        code = fail_connection("bad reply from server");
-    }
+        code = show_reply(fd, reply, strcmp(verb, "fetch") == 0);
 
     close(fd);
     return code;

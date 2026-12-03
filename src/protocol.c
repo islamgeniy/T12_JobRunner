@@ -164,3 +164,14 @@ int parse_long(const char *s, long min, long max, long *out)
     *out = v;
     return 0;
 }
+
+/* Ends the first word at the first space; see protocol.h. */
+char *cut_word(char *line)
+{
+    char *space = strchr(line, ' ');
+
+    if (space == NULL)
+        return NULL;
+    *space = '\0';
+    return space + 1;
+}
