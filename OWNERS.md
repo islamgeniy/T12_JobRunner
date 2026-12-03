@@ -32,11 +32,14 @@ README.md                     обзор проекта (EN): команда, в
 OWNERS.md                     этот файл (лидер правит таблицу владельцев)
 CONTRIBUTING.md               ветки, коммиты, PR, шпаргалка git
 SCHEDULE.md                   сроки
+CODE_OF_CONDUCT.md            правила работы команды, академическая честность
+SECURITY.md                   где безопасно запускать сервер, как сообщить о проблеме
 Makefile                      Jamoliddin
 .gitignore                    Jamoliddin
 .gitmessage                   шаблон сообщения коммита
 .github/
   pull_request_template.md    шаблон Pull Request
+  ISSUE_TEMPLATE/             шаблоны issues: задача, ошибка
 docs/
   protocol.md                 Islam
   server.md                   Islam (устройство сервера и договор с jobs.h / scheduler.h)

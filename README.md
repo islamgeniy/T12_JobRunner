@@ -66,6 +66,8 @@ Server unreachable: `client: cannot connect to <host>:<port>` on stderr, exit co
 | [OWNERS.md](OWNERS.md) | who owns which files and branch, what each owner delivers, repository layout |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | branches, commits, pull requests, git cheat sheet (in Russian, for the team) |
 | [SCHEDULE.md](SCHEDULE.md) | team milestones and course deadlines |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | how the team works together; academic integrity |
+| [SECURITY.md](SECURITY.md) | the server runs any command: where it is safe to run it; how to report a problem |
 | [docs/protocol.md](docs/protocol.md) | wire format between client, server and worker; journal line format |
 | [docs/server.md](docs/server.md) | server threads and locking; the contract with `jobs.h` and `scheduler.h` |
 
