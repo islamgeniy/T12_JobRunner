@@ -28,6 +28,6 @@ typedef struct {
 
 /* Prints one event line "server: ..." to stdout and flushes it.
  * Safe to call from any thread. scheduler.c may use it for trace lines. */
-void slog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void log_event(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 #endif /* SERVER_H */

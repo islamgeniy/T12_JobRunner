@@ -117,9 +117,22 @@ char  *jobs_load_output(int num, size_t *n);
 /* Returns the QUEUED job that should run next, or NULL if none.
  * Called with table_lock held; walks jobs_at(0..jobs_count()-1).
  * Must not change anything: the server marks the job RUNNING itself.
- * FIFO = smallest num. May print trace lines with slog() from server.h. */
+ * FIFO = smallest num. May print trace lines with log_event() from server.h. */
 job_t *sched_next(time_t now);
 ```
+
+### 3.3 What `src/journal.h` does, and what that means for `jobs.c`
+
+Checked by running the given header (it stays unchanged):
+
+| Behaviour of `journal.h` | Consequence for `jobs.c` |
+|--------------------------|--------------------------|
+| `journal_read_open` returns `-1` when `jobs.log` does not exist; `journal_next(-1, …)` then returns `0` and `journal_read_close(-1)` does nothing | `jobs_init` needs no special case for the first start: the replay loop simply runs zero times |
+| `journal_next` drops a last line without `\n` (the server died while writing it) | a torn `SUBMIT` means the client never got its id, so losing that job is correct |
+| `journal_open` cuts that torn tail off before the first new line | open the journal for appending **after** the replay, as Details 2 §2 shows |
+| `journal_append` refuses an empty line, a line with `\n`, or a line longer than 4095 bytes (`JOURNAL_LINE` − 1) | `MAX_CMD` = 3800 keeps `SUBMIT T12-n <timeout> <prio> <cmd>` under the limit; the server already rejects longer commands with `ERR command too long` |
+| `journal_append` does one `write` of the whole line, then `fsync` | the line survives `kill -9` and a power cut; it costs a disk flush per change, so do not append lines that are not state changes |
+| `journal_next` cuts a line longer than its buffer instead of failing | always pass a buffer of `JOURNAL_LINE` bytes |
 
 ## 4. Event lines (stdout)
 
