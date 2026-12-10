@@ -106,20 +106,27 @@ STATE  <id> <state>                          STATE T12-7 RUNNING
 
 ## 5. One real failure
 
-> TODO(everyone → Jamoliddin): this must be a REAL bug with OUR OWN log lines. Send candidates as they happen: what you saw, the log/terminal lines, how you found the cause, the commit that fixed it. Pick the best one in mid-December.
+> TODO(Jamoliddin): CANDIDATE, keep only if no better team bug appears by Dec 14. TODO(Islam): confirm what you saw on Ubuntu 24.04 (GCC 13) and paste your output.
 
-**What went wrong.** TODO — one or two sentences: the symptom, which test row failed.
+**What went wrong.** Compiled in strict C99 mode (`-std=c99`), the server does not build: the given `journal.h` calls `ftruncate()` (to cut off a half-written last line of `jobs.log`), and strict C99 hides that POSIX function. GCC 13 on Ubuntu 24.04 only warns about an implicit declaration; GCC 14 and later stop with an error.
 
 ```
-TODO — the real log / terminal lines that showed the problem
+$ gcc --version | head -1
+gcc (GCC) 16.2.1 20260810
+$ gcc -Wall -std=c99 -I src -c /tmp/t.c -o /tmp/t.o
+In file included from /tmp/t.c:1:
+src/journal.h: In function 'journal_open':
+src/journal.h:41:9: error: implicit declaration of function 'ftruncate'; did you mean 'strncat'? [-Wimplicit-function-declaration]
+   41 |     if (ftruncate(fd, end) == -1) {
+      |         ^~~~~~~~~
 ```
 
-**How we found the cause.** TODO — the tools used (`ps`, `pgrep`, `ls /proc/<pid>/fd`, `strace`, extra prints …) and what they showed.
+**How we found the cause.** The message names `ftruncate` at `journal.h:41`. `man 2 ftruncate` lists it under POSIX feature-test macros, not ISO C; `-std=c99` turns off the GNU defaults (`_DEFAULT_SOURCE`) that make `<unistd.h>` declare it. Built without `-std=c99`, the same file compiles with no warnings. Details 2 §3 says the same: "do not add -std=c99 to your flags".
 
-**What we changed.** TODO — the fix, the file, the commit hash, and the check that proves it (e.g. row 4 now passes).
+**What we changed.** The `Makefile` uses the compiler's default mode and says why in a comment; the README warns everyone not to add the flag. `journal.h` stays unchanged, as required. Check: `make` on a fresh clone builds with no warnings (TODO: confirm on the Ubuntu VM).
 
 <!--
-  Candidate already on record (docs/protocol.md §6): net.h's read_line() treated a half
+  Backup candidate (docs/protocol.md §6): net.h's read_line() treated a half
   line from a client that died mid-SUBMIT ("SUBMIT 10 0 sle") as a whole message, and
   client_connect() exited with 1 instead of the required 3. Fixed by recv_line()/tcp_connect()
   in protocol.c. Usable ONLY if Islam still has the real test output that showed it.
