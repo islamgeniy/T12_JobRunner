@@ -1,17 +1,18 @@
-## Компонент и владелец
+## Component and owner
 
-- Компонент: <!-- Protocol and client / Scheduler and policy / Worker and limits / Durability and recovery / Operations and report / Testing and load -->
-- Владелец:
-- Ветка → `main`
+- Component: <!-- Protocol, client and server / Scheduler and policy / Worker and limits / Durability and recovery / Operations and report / Testing and load -->
+- Owner:
+- Branch → `main`
+- Closes #<!-- issue number, if this PR finishes one -->
 
-## Что сделано
+## What was done
 
-<!-- 2–5 пунктов простыми словами -->
+<!-- 2–5 points in plain words -->
 -
 
-## Как проверить
+## How to check
 
-<!-- Точные команды, которыми reviewer повторит проверку -->
+<!-- The exact commands the reviewer runs to repeat the check -->
 ```sh
 make
 ./server 5000 &
@@ -19,29 +20,29 @@ make
 ./client 127.0.0.1 5000 submit "echo hello" 10
 ```
 
-Ожидаемый результат:
+Expected result:
 
-## Какие тесты (строки 1–13) теперь проходят
+## Which tests (rows 1–13) pass now
 
-<!-- например: 1, 2, 3, 9 -->
+<!-- for example: 1, 2, 3, 9 -->
 
-## Чеклист автора
+## Author checklist
 
-- [ ] `make` собирается на Ubuntu без ошибок
-- [ ] Ветка обновлена из `main` (`git fetch origin && git merge origin/main`), конфликтов нет
-- [ ] Менял только свои файлы (или правки чужих файлов согласованы с владельцем: кто — )
-- [ ] `src/net.h` и `src/journal.h` не изменены
-- [ ] Нет zombie-процессов (`ps -o pid,ppid,stat,comm` — нет `Z`)
-- [ ] Не растёт число открытых файлов (`ls /proc/<pid>/fd | wc -l` до и после)
-- [ ] Вывод клиента совпадает с контрактом из README до символа
-- [ ] Могу объяснить каждую строку этого кода на защите
+- [ ] `make` builds on Ubuntu without errors
+- [ ] The branch is up to date with `main` (`git fetch origin && git merge origin/main`), no conflicts
+- [ ] I changed only my own files (or changes to other files were agreed with their owner: who — )
+- [ ] `src/net.h` and `src/journal.h` are unchanged
+- [ ] No zombie processes (`ps -o pid,ppid,stat,comm` shows no `Z`)
+- [ ] The number of open files does not grow (`ls /proc/<pid>/fd | wc -l` before and after)
+- [ ] The client output matches the contract in the README character for character
+- [ ] I can explain every line of this code at the fair
 
-## Чеклист reviewer (заполняет проверяющий)
+## Reviewer checklist (filled in by the reviewer)
 
-- [ ] Собрал и запустил у себя
-- [ ] Проверил вместе с: <!-- имя второго участника -->
-- [ ] Проверено на двух машинах (2 ноутбука или 2 VM)
+- [ ] Built and ran it myself
+- [ ] Checked together with: <!-- name of the second member -->
+- [ ] Checked on two machines (2 laptops or 2 VMs)
 
-## Замечания / известные проблемы
+## Notes / known problems
 
-<!-- что ещё не работает или будет доделано в следующем PR -->
+<!-- what does not work yet or will be done in the next PR -->

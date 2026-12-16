@@ -1,27 +1,27 @@
 ---
-name: Задача компонента
-about: Работа для владельца компонента, со сроком и проверкой
-title: "<компонент>: <что сделать>"
+name: Component task
+about: Work for a component owner, with a deadline and a check
+title: "<component>: <what to do>"
 labels: task
 assignees: ''
 ---
 
-## Компонент и владелец
+## Component and owner
 
-- Компонент: <!-- Protocol, client and server / Scheduler and policy / Worker and limits / Durability and recovery / Operations and report / Testing and load -->
-- Владелец: <!-- назначь его справа в Assignees -->
-- Срок: <!-- дата из SCHEDULE.md -->
+- Component: <!-- Protocol, client and server / Scheduler and policy / Worker and limits / Durability and recovery / Operations and report / Testing and load -->
+- Owner: <!-- assign them on the right, under Assignees -->
+- Deadline: <!-- a date from SCHEDULE.md -->
 
-## Что нужно сделать
+## What needs to be done
 
-<!-- 2–5 пунктов. Ссылки на договор: docs/protocol.md, docs/server.md -->
+<!-- 2–5 points. Links to the contract: docs/protocol.md, docs/server.md -->
 - [ ]
 - [ ]
 
-## Как проверить, что готово
+## How to check that it is done
 
-<!-- Команды и ожидаемый вывод, или номера рядов 1–13, которые должны пройти -->
+<!-- Commands and the expected output, or the numbers of rows 1–13 that must pass -->
 
-## Связи
+## Links
 
-<!-- От чего зависит и кого блокирует. В PR, который закрывает задачу, напиши: Closes #<номер этого issue> -->
+<!-- What it depends on and whom it blocks. In the PR that finishes this task, write: Closes #<number of this issue> -->

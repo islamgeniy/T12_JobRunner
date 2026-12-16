@@ -1,38 +1,38 @@
 ---
-name: Ошибка
-about: Что-то работает не так, как требует контракт (Details 1/2)
-title: "bug: <коротко, что не так>"
+name: Bug
+about: Something does not work the way the contract (Details 1/2) requires
+title: "bug: <in short, what is wrong>"
 labels: bug
 assignees: ''
 ---
 
-<!-- Заполняй честно и с настоящими логами: лучшая ошибка пойдёт в отчёт, §5 «One real failure». -->
+<!-- Fill this in honestly and with real logs: the best bug goes into the report, §5 "One real failure". -->
 
-## Что пошло не так
+## What went wrong
 
-<!-- Симптом в одном-двух предложениях. Какой ряд 1–13 падает? -->
+<!-- The symptom in one or two sentences. Which row 1–13 fails? -->
 
-## Как повторить
+## How to repeat it
 
 ```sh
-# точные команды
+# the exact commands
 ```
 
-## Ожидалось / получилось
+## Expected / got
 
-- Ожидалось:
-- Получилось:
+- Expected:
+- Got:
 
-## Логи
+## Logs
 
 ```
-# настоящие строки из вывода server / worker / client, ps, ls /proc/<pid>/fd ...
+# real lines from the output of server / worker / client, ps, ls /proc/<pid>/fd ...
 ```
 
-## Где, скорее всего, причина
+## Where the cause probably is
 
-<!-- Файл и компонент, если уже понятно. Владельца — в Assignees. -->
+<!-- The file and component, if already clear. Put the owner under Assignees. -->
 
-## Как нашли и что изменили
+## How it was found and what was changed
 
-<!-- Заполняется, когда ошибка исправлена: инструменты (ps, pgrep, strace, отладочный вывод), коммит с исправлением, проверка. -->
+<!-- Fill in when the bug is fixed: the tools (ps, pgrep, strace, debug prints), the commit with the fix, the check. -->

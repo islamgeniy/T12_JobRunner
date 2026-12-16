@@ -1,14 +1,14 @@
 
-# <компонент>: <что сделано, коротко, до 60 символов>
+# <component>: <what was done, short, at most 60 characters>
 #
-# Компоненты: protocol | client | scheduler | server | worker | durability | ops | tests | docs
-# Примеры первой строки:
+# Components: protocol | client | scheduler | server | worker | durability | ops | tests | docs
+# Examples of the first line:
 #   worker: kill whole process group on timeout
 #   protocol: add length prefix for fetch reply
 #   tests: add script for 8 clients at once
 #
-# Ниже пустой строки (необязательно):
-# Зачем: <почему это изменение нужно>
-# Проверено: <какой командой / какими тестами 1–13 проверено>
+# After an empty line (optional):
+# Why: <why this change is needed>
+# Checked: <which command / which tests 1–13 checked it>
 #
-# Строки, начинающиеся с #, в коммит не попадут.
+# Lines that start with # do not go into the commit.
