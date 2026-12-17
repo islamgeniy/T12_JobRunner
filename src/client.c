@@ -1,14 +1,13 @@
 /*
- * client.c — one request, one answer, exit.
- * Owner: Islam (Protocol and client). Wire format: docs/protocol.md.
+ * client.c — one request, one reply, exit. Owner: Islam. Format: docs/protocol.md.
  *
  *   ./client <host> <port> submit "<command>" <timeout> [priority]
  *   ./client <host> <port> status <id>
  *   ./client <host> <port> cancel <id>
  *   ./client <host> <port> fetch  <id>
  *
- * The server's reply is one line: the first word is the result
- * (OK / NO / UNKNOWN / ERR), the rest is the exact text to print.
+ * Reply = one line: first word is the result (OK / NO / UNKNOWN / ERR),
+ * the rest is the exact text to print.
  */
 #include "protocol.h"
 
@@ -16,16 +15,16 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Exit codes: tell a script what the answer was without parsing the text. */
+/* Exit codes let a script read the answer without parsing text. */
 enum {
     EXIT_OK        = 0,   /* OK */
-    EXIT_NO        = 1,   /* NO: already finished / not finished */
+    EXIT_NO        = 1,   /* NO: ALREADY FINISHED / NOT FINISHED */
     EXIT_UNKNOWN   = 2,   /* UNKNOWN id */
-    EXIT_NOCONNECT = 3,   /* cannot connect / server broke the connection */
-    EXIT_USAGE     = 4    /* bad arguments, or ERR from the server */
+    EXIT_NOCONNECT = 3,   /* cannot connect / connection broken */
+    EXIT_USAGE     = 4    /* bad arguments, or ERR from server */
 };
 
-#define MAX_ID_LEN 64     /* longer text cannot be one of our ids */
+#define MAX_ID_LEN 64     /* longer cannot be our id */
 
 static void usage(void)
 {
@@ -34,15 +33,14 @@ static void usage(void)
             "       client <host> <port> status|cancel|fetch <id>\n");
 }
 
-/* Prints a connection problem to stderr and returns exit code 3,
- * so callers can write: return fail_connection("..."); */
+/* Prints the problem to stderr; returns 3 (return fail_connection(...);). */
 static int fail_connection(const char *what)
 {
     fprintf(stderr, "client: %s\n", what);
     return EXIT_NOCONNECT;
 }
 
-/* An id is one word: 1..MAX_ID_LEN bytes, no spaces, no control characters. */
+/* One word: 1..MAX_ID_LEN bytes, no spaces or control characters. */
 static int is_valid_id(const char *id)
 {
     size_t n = strlen(id);
@@ -55,8 +53,7 @@ static int is_valid_id(const char *id)
     return 1;
 }
 
-/* "status" -> "STATUS", "cancel" -> "CANCEL", "fetch" -> "FETCH";
- * NULL for any other verb. */
+/* "status" -> "STATUS" (also cancel, fetch); NULL for other verbs. */
 static const char *wire_verb_for_id_request(const char *verb)
 {
     static const char *const verbs[][2] = {
@@ -69,8 +66,8 @@ static const char *wire_verb_for_id_request(const char *verb)
     return NULL;
 }
 
-/* submit "<command>" <timeout> [priority]  ->  "SUBMIT <timeout> <priority> <command>"
- * argv points at the command. Returns 0, or -1 (and says why) on bad arguments. */
+/* submit "<cmd>" <timeout> [prio] -> "SUBMIT <timeout> <prio> <cmd>".
+ * argv starts at the command. 0, or -1 (says why) on bad arguments. */
 static int build_submit(int argc, char **argv, char *req, size_t size)
 {
     const char *cmd;
@@ -91,13 +88,12 @@ static int build_submit(int argc, char **argv, char *req, size_t size)
         fprintf(stderr, "client: priority must be 0..%d\n", MAX_PRIORITY);
         return -1;
     }
-    /* the command is the LAST field: the rest of the line */
+    /* command is LAST: the rest of the line */
     snprintf(req, size, "SUBMIT %ld %ld %s", timeout, priority, cmd);
     return 0;
 }
 
-/* Turns the verb and its arguments into one request line in req.
- * Returns 0, or -1 on bad arguments. */
+/* Verb + arguments -> one request line in req. 0, or -1 on bad arguments. */
 static int build_request(const char *verb, int argc, char **argv, char *req, size_t size)
 {
     const char *wire_verb;
@@ -112,8 +108,7 @@ static int build_request(const char *verb, int argc, char **argv, char *req, siz
     return 0;
 }
 
-/* After "OK <nbytes>" to FETCH: copies exactly nbytes of job output from
- * the socket to stdout. Returns 0, or 3 on any problem. */
+/* After "OK <nbytes>" to FETCH: copy nbytes of output to stdout. 0, or 3. */
 static int copy_output(int fd, const char *nbytes_text)
 {
     char chunk[65536];
@@ -127,14 +122,14 @@ static int copy_output(int fd, const char *nbytes_text)
         if (recv_bytes(fd, chunk, n) != 0)
             return fail_connection("output cut short by server");
         if (send_all(STDOUT_FILENO, chunk, n) != 0)
-            return EXIT_NOCONNECT;      /* stdout closed, nothing more to do */
+            return EXIT_NOCONNECT;      /* stdout closed */
         left -= (long)n;
     }
     return EXIT_OK;
 }
 
-/* Prints the reply "WORD rest" where the contract wants it and returns
- * the exit code that matches WORD. For FETCH the output follows on fd. */
+/* Prints "WORD rest" where the contract wants it; returns WORD's exit code.
+ * For FETCH the output follows on fd. */
 static int show_reply(int fd, char *reply, int is_fetch)
 {
     char *text = cut_word(reply);
@@ -163,15 +158,13 @@ static int show_reply(int fd, char *reply, int is_fetch)
     return fail_connection("bad reply from server");
 }
 
-/* Whole client: check args -> connect -> send one request -> read one
- * reply -> print it -> exit with the code that matches the first word. */
+/* args -> connect -> one request -> one reply -> print -> exit code. */
 int main(int argc, char **argv)
 {
     char req[MAX_LINE], reply[MAX_LINE];
     const char *host, *port, *verb;
     int fd, code;
 
-    /* Writing to a socket the server closed must return -1, not kill us. */
     if (ignore_sigpipe() == -1) {
         perror("sigaction");
         return EXIT_USAGE;

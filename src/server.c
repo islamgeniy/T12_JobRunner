@@ -1,30 +1,23 @@
 /*
- * server.c — the job runner server.
- * Owner: Islam. Design: docs/server.md. Wire format: docs/protocol.md.
- *
- *   ./server <port>
+ * server.c — the job runner server. Owner: Islam.
+ * Design: docs/server.md. Format: docs/protocol.md.   ./server <port>
  *
  * Threads (Slides 16-19):
- *   main        replays jobs.log, listens, accept() loop; one detached
- *               thread per new connection
- *   connection  reads the first line: "HELLO K" = a worker session that
- *               lasts until the worker leaves; anything else = one client
- *               request, one reply, close
- *   dispatcher  sleeps until a job is QUEUED and a worker slot is free,
- *               then journals RUNNING and sends RUN
+ *   main        replay jobs.log, listen, accept(); a detached thread per connection
+ *   connection  first line "HELLO K" = worker session until it leaves;
+ *               anything else = one client request, one reply, close
+ *   dispatcher  waits for a QUEUED job and a free worker slot,
+ *               journals RUNNING, sends RUN
  *
- * One mutex, table_lock, protects the job table (jobs.c), the workers[]
- * array and every write to a worker socket.
- * Rule: never talk to a CLIENT while holding table_lock
- * ("a lock protects data, not time").
- * Job pointers from jobs.c are valid only while table_lock is held:
- * after waiting on the condition variable, look the job up again.
+ * table_lock protects the job table, workers[] and every write to a worker.
+ * Never talk to a CLIENT while holding it ("a lock protects data, not time").
+ * A job_t * is valid only under the lock: after a cond wait, find it again.
  */
 #include "server.h"
 #include "protocol.h"
 #include "jobs.h"
 #include "scheduler.h"
-#include "net.h"                /* server_listen(): socket, SO_REUSEADDR, bind, listen */
+#include "net.h"                /* server_listen(): SO_REUSEADDR, bind, listen */
 
 #include <ctype.h>
 #include <errno.h>
@@ -55,17 +48,17 @@ void log_event(const char *fmt, ...)
 {
     va_list ap;
 
-    flockfile(stdout);                  /* one whole line, even with many threads */
+    flockfile(stdout);                  /* whole line, even with many threads */
     fputs("server: ", stdout);
     va_start(ap, fmt);
     vfprintf(stdout, fmt, ap);
     va_end(ap);
     fputc('\n', stdout);
-    fflush(stdout);                     /* visible at once, also when redirected */
+    fflush(stdout);                     /* visible at once, even redirected */
     funlockfile(stdout);
 }
 
-/* "T12-7" -> 7. Returns -1 for anything that is not one of our ids. */
+/* "T12-7" -> 7; -1 if not one of our ids. */
 static int parse_job_id(const char *id)
 {
     size_t prefix_len = strlen(JOB_ID_PREFIX);
@@ -78,7 +71,7 @@ static int parse_job_id(const char *id)
     return (int)num;
 }
 
-/* Absolute time "now + seconds", as pthread_cond_timedwait() wants it. */
+/* Absolute "now + seconds" for pthread_cond_timedwait(). */
 static struct timespec deadline_after(int seconds)
 {
     struct timespec ts;
@@ -88,8 +81,7 @@ static struct timespec deadline_after(int seconds)
     return ts;
 }
 
-/* Sleeps (releasing table_lock) until somebody broadcasts table_changed
- * or `seconds` pass. Call with table_lock held. */
+/* Under table_lock: sleep (lock released) until table_changed or timeout. */
 static void wait_for_change(int seconds)
 {
     struct timespec until = deadline_after(seconds);
@@ -97,7 +89,7 @@ static void wait_for_change(int seconds)
     pthread_cond_timedwait(&table_changed, &table_lock, &until);
 }
 
-/* read() on fd gives up after `seconds` (0 = wait forever). */
+/* read() gives up after `seconds` (0 = never). */
 static void set_recv_timeout(int fd, int seconds)
 {
     struct timeval tv = { seconds, 0 };
@@ -105,8 +97,7 @@ static void set_recv_timeout(int fd, int seconds)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 }
 
-/* Sends one line to a worker. Call with table_lock held: that is what
- * keeps RUN and CANCEL from two threads apart on the same socket. */
+/* Under table_lock, so RUN and CANCEL from two threads never mix. */
 static int send_to_worker(worker_t *w, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
 
@@ -126,7 +117,7 @@ static int send_to_worker(worker_t *w, const char *fmt, ...)
     return send_line(w->fd, "%s", line);
 }
 
-/* The least busy connected worker that has a free slot, or NULL. */
+/* Least busy worker with a free slot, or NULL. */
 static worker_t *least_busy_free_worker(void)
 {
     worker_t *best = NULL;
@@ -148,10 +139,9 @@ static int slot_of(const worker_t *w)
 /* Signals                                                            */
 /* ------------------------------------------------------------------ */
 
-/* SIGTERM / SIGINT: only async-signal-safe work here (Slide 3: "write,
- * _exit, or set a flag"). Every journal line is already on disk, and the
- * OS closes the listening socket, so a new server can start at once
- * (SO_REUSEADDR is set by server_listen in net.h). */
+/* SIGTERM / SIGINT: async-signal-safe only (Slide 3: write, _exit, flag).
+ * The journal is already on disk and SO_REUSEADDR lets a new server
+ * start at once. */
 static void on_termination_signal(int sig)
 {
     static const char msg[] = "server: shutting down\n";
@@ -172,7 +162,7 @@ static void install_signal_handlers(void)
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
-    ignore_sigpipe();                   /* a dead peer gives EPIPE, not death */
+    ignore_sigpipe();                   /* dead peer: EPIPE, not death */
 }
 
 /* ------------------------------------------------------------------ */
@@ -184,8 +174,7 @@ static void reply_unknown(int fd, const char *id)
     send_line(fd, "UNKNOWN %.64s UNKNOWN", id);
 }
 
-/* Journals and adds a new job. Returns its number, or 0 if the journal
- * line could not be written (then nothing changed). */
+/* Journal + add a job. Its number, or 0 if the journal failed (no change). */
 static int add_job(int timeout, int prio, const char *cmd)
 {
     job_t *j;
@@ -263,15 +252,14 @@ typedef enum {
     CANCEL_JOURNAL_FAILED
 } cancel_result_t;
 
-/* Call with table_lock held. */
+/* Under table_lock. */
 static cancel_result_t mark_cancelled(job_t *j)
 {
     return jobs_set_state(j, JOB_CANCELLED, 0) == 0 ? CANCEL_DONE : CANCEL_JOURNAL_FAILED;
 }
 
-/* A RUNNING job: its worker kills the process group and sends REPORT
- * (docs/protocol.md §4.2). Waits for that at most CANCEL_WAIT_SEC.
- * Call with table_lock held. */
+/* RUNNING job: the worker kills the group and sends REPORT (protocol.md §4.2).
+ * Wait for it at most CANCEL_WAIT_SEC. Under table_lock. */
 static cancel_result_t cancel_running_job(job_t *j)
 {
     int num = j->num;
@@ -281,14 +269,14 @@ static cancel_result_t cancel_running_job(job_t *j)
     if (j->worker >= 0)
         send_to_worker(&workers[j->worker], "CANCEL %s%d", JOB_ID_PREFIX, num);
 
-    /* Re-find the job after every wait: the table may have moved. */
+    /* find again after every wait */
     while ((j = jobs_find(num)) != NULL && !jobs_is_final(j))
         if (pthread_cond_timedwait(&table_changed, &table_lock, &until) == ETIMEDOUT)
             break;
 
     if (j == NULL)
         return CANCEL_NO_SUCH_JOB;
-    if (jobs_is_final(j))       /* it may have finished on its own just before the kill */
+    if (jobs_is_final(j))       /* may have finished just before the kill */
         return j->state == JOB_CANCELLED ? CANCEL_DONE : CANCEL_TOO_LATE;
 
     log_event("job %s%d: no REPORT within %d s, marked CANCELLED",
@@ -308,7 +296,7 @@ static cancel_result_t cancel_job(int num)
     else if (jobs_is_final(j))
         result = CANCEL_TOO_LATE;
     else if (j->state == JOB_QUEUED)
-        result = mark_cancelled(j);     /* not started: no worker involved */
+        result = mark_cancelled(j);     /* not started: no worker */
     else
         result = cancel_running_job(j);
     pthread_mutex_unlock(&table_lock);
@@ -337,7 +325,7 @@ static void do_cancel(int fd, const char *id)
     }
 }
 
-/* FETCH <id>: "OK <nbytes>" and exactly nbytes of output. */
+/* FETCH <id>: "OK <nbytes>", then nbytes of output. */
 static void do_fetch(int fd, const char *id)
 {
     int num = parse_job_id(id);
@@ -362,10 +350,10 @@ static void do_fetch(int fd, const char *id)
         return;
     }
 
-    /* A final job's out/<id> never changes, so it is read without the lock. */
+    /* a final job's output never changes: read without the lock */
     output = jobs_load_output(num, &len);
     if (output == NULL)
-        len = 0;                        /* e.g. cancelled before it ever ran */
+        len = 0;                        /* e.g. cancelled before it ran */
     if (send_line(fd, "OK %zu", len) == 0 && len > 0)
         send_all(fd, output, len);
     free(output);
@@ -373,7 +361,7 @@ static void do_fetch(int fd, const char *id)
 
 static void handle_client_request(int fd, char *line)
 {
-    char *args = cut_word(line);        /* line = verb, args = the rest */
+    char *args = cut_word(line);        /* line = verb, args = rest */
 
     if (args == NULL)
         args = "";
@@ -390,16 +378,15 @@ static void handle_client_request(int fd, char *line)
 /* ------------------------------------------------------------------ */
 
 typedef struct {
-    char        *id;            /* "T12-7" (points into the message line) */
-    char        *state_text;    /* "DONE 0", "KILLED SIGNAL 9", ...       */
+    char        *id;            /* "T12-7", points into the line      */
+    char        *state_text;    /* "DONE 0", "KILLED SIGNAL 9", ...   */
     job_state_t  state;
     int          code;
-    char        *output;        /* malloc'd, len bytes                    */
+    char        *output;        /* malloc'd, len bytes                */
     size_t       len;
 } report_t;
 
-/* Parses "<id> <nbytes> <state...>" and receives the nbytes of output.
- * Returns 0, or -1 if the worker broke the protocol. */
+/* "<id> <nbytes> <state...>" + nbytes of output. 0, or -1 = bad worker. */
 static int read_report(int fd, char *args, report_t *r)
 {
     char *nbytes_text = cut_word(args);
@@ -437,7 +424,7 @@ static int job_is_running_on(int num, int slot)
     return result;
 }
 
-/* Frees the worker's slot and journals the final state. */
+/* Free the worker slot and journal the final state. */
 static void finish_job(worker_t *w, int num, const report_t *r)
 {
     job_t *j;
@@ -447,7 +434,7 @@ static void finish_job(worker_t *w, int num, const report_t *r)
     if (j != NULL && j->worker == slot_of(w)) {
         j->worker = -1;
         w->busy--;
-        /* A job that is already final (its cancel timed out) keeps its state, §4.2. */
+        /* already final (cancel timed out): keep the state, §4.2 */
         if (j->state == JOB_RUNNING) {
             if (jobs_set_state(j, r->state, r->code) == 0)
                 log_event("job %s finished: %s", r->id, r->state_text);
@@ -459,8 +446,7 @@ static void finish_job(worker_t *w, int num, const report_t *r)
     pthread_mutex_unlock(&table_lock);
 }
 
-/* REPORT <id> <nbytes> <state...>, then nbytes of output.
- * Returns 0, or -1 if the worker broke the protocol (drop it). */
+/* REPORT <id> <nbytes> <state...> + output. 0, or -1 = drop the worker. */
 static int do_report(worker_t *w, char *args)
 {
     report_t r;
@@ -473,8 +459,8 @@ static int do_report(worker_t *w, char *args)
     if (!job_is_running_on(num, slot_of(w))) {
         log_event("worker %d: REPORT for %s ignored (not its job)", w->id, r.id);
     } else {
-        /* Output goes to out/<id> BEFORE the final STATE line (Details 2 §2).
-         * Disk work happens without the lock. */
+        /* output to out/<id> BEFORE the final STATE line (Details 2 §2),
+         * without the lock */
         if (jobs_save_output(num, r.output, r.len) != 0)
             log_event("job %s: cannot save output", r.id);
         finish_job(w, num, &r);
@@ -483,7 +469,7 @@ static int do_report(worker_t *w, char *args)
     return 0;
 }
 
-/* Takes a free workers[] slot for a new worker; NULL if all are taken. */
+/* Free workers[] slot for a new worker; NULL if full. */
 static worker_t *register_worker(int fd, int k)
 {
     worker_t *w = NULL;
@@ -498,15 +484,14 @@ static worker_t *register_worker(int fd, int k)
         w->id = next_worker_id++;
         w->k = k;
         w->busy = 0;
-        pthread_cond_broadcast(&table_changed);     /* new free slots */
+        pthread_cond_broadcast(&table_changed);     /* new slots */
     }
     pthread_mutex_unlock(&table_lock);
     return w;
 }
 
-/* The worker left: its RUNNING jobs are CANCELLED if a cancel was pending,
- * otherwise they go back to the queue (docs/protocol.md §3).
- * Call with table_lock held. */
+/* Worker left: its RUNNING jobs -> CANCELLED if a cancel was pending,
+ * else back to QUEUED (protocol.md §3). Under table_lock. */
 static void release_jobs_of(int slot)
 {
     for (int i = 0; i < jobs_count(); i++) {
@@ -526,7 +511,7 @@ static void release_jobs_of(int slot)
     }
 }
 
-/* The worker's connection ended (BYE, EOF, error or protocol error). */
+/* Worker connection ended (BYE, EOF, error, bad message). */
 static void unregister_worker(worker_t *w)
 {
     int id = w->id;
@@ -540,8 +525,7 @@ static void unregister_worker(worker_t *w)
     log_event("worker %d disconnected", id);
 }
 
-/* Reads REPORT / BYE until the worker leaves. Only this thread reads
- * the worker's socket. */
+/* REPORT / BYE until the worker leaves. Only this thread reads its socket. */
 static void serve_worker(worker_t *w)
 {
     char line[MAX_LINE];
@@ -562,7 +546,7 @@ static void serve_worker(worker_t *w)
     }
 }
 
-/* "HELLO <K>" was the first line: serve this worker until it leaves. */
+/* First line was "HELLO <K>": serve the worker until it leaves. */
 static void run_worker_session(int fd, const char *k_text)
 {
     worker_t *w;
@@ -579,7 +563,7 @@ static void run_worker_session(int fd, const char *k_text)
         return;
     }
     log_event("worker %d connected, K=%ld", w->id, k);
-    set_recv_timeout(fd, 0);            /* a worker may be quiet for hours */
+    set_recv_timeout(fd, 0);            /* a worker may be silent for hours */
 
     serve_worker(w);
     unregister_worker(w);
@@ -595,9 +579,9 @@ static void *connection_thread(void *arg)
     char line[MAX_LINE];
     char *args;
 
-    set_recv_timeout(fd, CLIENT_IDLE_SEC);   /* a silent nc does not live forever */
+    set_recv_timeout(fd, CLIENT_IDLE_SEC);   /* a silent nc does not stay forever */
     if (recv_line(fd, line, sizeof line) != 1) {
-        close(fd);                           /* closed, timed out, or too long */
+        close(fd);                           /* closed, timeout, or too long */
         return NULL;
     }
     if (strncmp(line, "HELLO ", 6) == 0) {
@@ -610,8 +594,7 @@ static void *connection_thread(void *arg)
     return NULL;
 }
 
-/* Marks j RUNNING on worker w and sends it RUN. Call with table_lock held.
- * Returns 0, or -1 if the journal line could not be written. */
+/* Under table_lock: mark j RUNNING on w, send RUN. 0, or -1 = journal failed. */
 static int dispatch(job_t *j, worker_t *w)
 {
     if (jobs_set_state(j, JOB_RUNNING, 0) != 0)     /* journal FIRST */
@@ -620,16 +603,14 @@ static int dispatch(job_t *j, worker_t *w)
     j->cancel_requested = 0;
     w->busy++;
 
-    /* If this send fails the worker is gone; its own thread notices
-     * the EOF and requeues the job in release_jobs_of(). */
+    /* if the send fails, the worker's thread sees EOF and requeues the job */
     send_to_worker(w, "RUN %s%d %d %s", JOB_ID_PREFIX, j->num, j->timeout, j->cmd);
     log_event("job %s%d sent to worker %d (busy %d/%d)",
               JOB_ID_PREFIX, j->num, w->id, w->busy, w->k);
     return 0;
 }
 
-/* Waits until some job is QUEUED and some worker has a free slot.
- * The policy (scheduler.c) decides WHICH job; this thread decides WHEN. */
+/* scheduler.c decides WHICH job; this thread decides WHEN. */
 static void *dispatcher_thread(void *arg)
 {
     (void)arg;
@@ -639,7 +620,7 @@ static void *dispatcher_thread(void *arg)
         job_t *j = w != NULL ? sched_next(time(NULL)) : NULL;
 
         if (j == NULL) {
-            wait_for_change(DISPATCH_TICK_SEC);    /* timed: aging needs time to pass */
+            wait_for_change(DISPATCH_TICK_SEC);    /* timed: aging needs time */
         } else if (dispatch(j, w) != 0) {
             log_event("job %s%d: journal write failed, will retry", JOB_ID_PREFIX, j->num);
             wait_for_change(DISPATCH_TICK_SEC);
@@ -662,7 +643,7 @@ static int start_detached_thread(void *(*body)(void *), void *arg)
 /* main                                                               */
 /* ------------------------------------------------------------------ */
 
-/* Details 2 §2: rebuild the table from jobs.log BEFORE listening. */
+/* Rebuild the table from jobs.log BEFORE listening (Details 2 §2). */
 static int load_job_table(void)
 {
     int rc;
@@ -680,8 +661,8 @@ static void accept_forever(int listen_fd)
 
         if (fd < 0) {
             if (errno != EINTR && errno != ECONNABORTED) {
-                perror("accept");       /* e.g. EMFILE: keep serving others */
-                usleep(100000);         /* and do not spin at 100% CPU */
+                perror("accept");       /* e.g. EMFILE: keep serving */
+                usleep(100000);         /* no 100% CPU spin */
             }
             continue;
         }
@@ -707,7 +688,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "server: cannot open jobs.log\n");
         return 1;
     }
-    listen_fd = server_listen((int)port);   /* exits with a message on error */
+    listen_fd = server_listen((int)port);   /* exits on error */
     log_event("listening on port %ld", port);
 
     if (start_detached_thread(dispatcher_thread, NULL) != 0) {
