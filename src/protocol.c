@@ -1,7 +1,4 @@
-/*
- * protocol.c — implementation of protocol.h.
- * Owner: Islam (Protocol and client).
- */
+/* protocol.c — implementation of protocol.h. Owner: Islam. */
 #include "protocol.h"
 
 #include <errno.h>
@@ -15,20 +12,17 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-/* Sets SIGPIPE to "ignore", so a write to a closed socket fails with EPIPE
- * and the caller decides what to do, instead of the process dying silently. */
 int ignore_sigpipe(void)
 {
     struct sigaction sa;
 
-    sa.sa_handler = SIG_IGN;            /* ignore: write() returns -1, EPIPE */
+    sa.sa_handler = SIG_IGN;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;
-    return sigaction(SIGPIPE, &sa, NULL);   /* 0, or -1 on error */
+    return sigaction(SIGPIPE, &sa, NULL);
 }
 
-/* Resolves host:port with getaddrinfo() and tries each address until one
- * connects. Returns the connected socket, or -1 if none worked. Never exits. */
+/* getaddrinfo(), then try each address until one connects. */
 int tcp_connect(const char *host, const char *port)
 {
     struct addrinfo hints, *res, *ai;
@@ -41,7 +35,6 @@ int tcp_connect(const char *host, const char *port)
     if (getaddrinfo(host, port, &hints, &res) != 0)
         return -1;
 
-    /* A host name can resolve to several addresses: try them in order. */
     for (ai = res; ai != NULL; ai = ai->ai_next) {
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0)
@@ -55,8 +48,6 @@ int tcp_connect(const char *host, const char *port)
     return fd;
 }
 
-/* Keeps calling write() until all n bytes are sent, because one write()
- * may send only part of the buffer. Retries on EINTR, stops on real errors. */
 int send_all(int fd, const void *data, size_t n)
 {
     const char *p = data;
@@ -64,18 +55,16 @@ int send_all(int fd, const void *data, size_t n)
     while (n > 0) {
         ssize_t w = write(fd, p, n);
         if (w < 0) {
-            if (errno == EINTR)         /* interrupted by a signal: retry */
+            if (errno == EINTR)         /* interrupted by a signal */
                 continue;
             return -1;                  /* e.g. EPIPE: the peer is gone */
         }
-        p += w;                         /* write may send only part of it */
+        p += w;                         /* partial write: send the rest */
         n -= (size_t)w;
     }
     return 0;
 }
 
-/* Formats one message like printf, checks that it fits and has no '\n'
- * inside, adds the closing '\n' and sends it in full with send_all(). */
 int send_line(int fd, const char *fmt, ...)
 {
     char line[MAX_LINE];
@@ -87,16 +76,14 @@ int send_line(int fd, const char *fmt, ...)
     va_end(ap);
 
     if (len < 0 || len >= (int)sizeof line - 1)
-        return -1;                      /* too long: refuse instead of cutting */
+        return -1;                      /* too long: refuse, never cut */
     if (memchr(line, '\n', (size_t)len) != NULL)
-        return -1;                      /* a '\n' inside would split the message */
+        return -1;                      /* '\n' inside would split it */
 
     line[len++] = '\n';
     return send_all(fd, line, (size_t)len);
 }
 
-/* Reads one message byte by byte until '\n', so it never swallows the start
- * of the next message. Strips '\n' (and a trailing '\r'), adds '\0'. */
 int recv_line(int fd, char *out, size_t size)
 {
     size_t n = 0;
@@ -106,29 +93,27 @@ int recv_line(int fd, char *out, size_t size)
         return -1;
 
     for (;;) {
-        ssize_t got = read(fd, &ch, 1); /* one byte: never read past '\n' */
+        ssize_t got = read(fd, &ch, 1); /* never read past '\n' */
         if (got == 0)
-            return 0;                   /* peer closed; a half line is dropped */
+            return 0;                   /* peer closed; half line dropped */
         if (got < 0) {
             if (errno == EINTR)
                 continue;
             return -1;
         }
         if (ch == '\n')
-            break;                      /* end of the message */
+            break;
         if (n + 1 >= size)
-            return -1;                  /* too long: never cut it into pieces */
+            return -1;                  /* too long: never cut */
         out[n++] = ch;
     }
 
     if (n > 0 && out[n - 1] == '\r')
-        n--;                            /* tolerate "\r\n" from manual testing */
+        n--;                            /* tolerate "\r\n" (manual nc tests) */
     out[n] = '\0';
     return 1;
 }
 
-/* Keeps calling read() until exactly n bytes arrive. Used for data whose
- * length is known in advance, e.g. job output after "OK <nbytes>". */
 int recv_bytes(int fd, void *out, size_t n)
 {
     char *p = out;
@@ -136,7 +121,7 @@ int recv_bytes(int fd, void *out, size_t n)
     while (n > 0) {
         ssize_t got = read(fd, p, n);
         if (got == 0)
-            return -1;                  /* closed before all bytes arrived */
+            return -1;                  /* closed before n bytes */
         if (got < 0) {
             if (errno == EINTR)
                 continue;
@@ -148,8 +133,6 @@ int recv_bytes(int fd, void *out, size_t n)
     return 0;
 }
 
-/* Safe string-to-number: strtol() plus checks that the WHOLE string is a
- * number, there was no overflow, and the value is within [min, max]. */
 int parse_long(const char *s, long min, long max, long *out)
 {
     char *end;
@@ -160,12 +143,11 @@ int parse_long(const char *s, long min, long max, long *out)
     errno = 0;
     v = strtol(s, &end, 10);
     if (errno != 0 || *end != '\0' || v < min || v > max)
-        return -1;                      /* "10abc", "", overflow, out of range */
+        return -1;
     *out = v;
     return 0;
 }
 
-/* Ends the first word at the first space; see protocol.h. */
 char *cut_word(char *line)
 {
     char *space = strchr(line, ' ');
