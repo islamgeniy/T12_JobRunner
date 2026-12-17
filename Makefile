@@ -5,6 +5,12 @@
 CC     = gcc
 CFLAGS = -Wall -Wextra -g -pthread
 
+# Scheduling policy: priority with aging by default.
+# For pure FIFO (live demo, comparison):  make clean && make POLICY=fifo
+ifeq ($(POLICY),fifo)
+CFLAGS += -DSCHED_POLICY_FIFO
+endif
+
 S    = src
 HDRS = $(wildcard $(S)/*.h)
 

@@ -63,7 +63,7 @@ Anything the server does not understand gets `ERR bad request`. For a `RUNNING` 
 
 ## 3. The policy and a trace that proves it
 
-> TODO(Amir): two sentences, the final policy. OWNERS.md plan: FIFO first, then **priority with aging**: highest priority (9) first, default 0; a job gains +1 priority for every N seconds it waits, so a priority-0 job cannot starve. Give the real N and the exact rule from `scheduler.c`.
+**Policy: priority with aging.** `sched_next()` in `src/scheduler.c` picks the `QUEUED` job with the highest *effective priority* = `prio + wait_seconds / 5` (`SCHED_AGING_STEP_SEC = 5` in `scheduler.h`); ties go to the smallest job number, i.e. the oldest job (FIFO). A priority-0 job gains +1 for every 5 s it waits, so after 45 s it reaches 9 and, being older, beats every newer priority-9 job: nothing starves. Pure FIFO is kept for comparison: `make clean && make POLICY=fifo`.
 
 **Trace.** Real run on TODO-date, worker with K = 1, server log `server.log`, unedited lines:
 
@@ -106,7 +106,7 @@ STATE  <id> <state>                          STATE T12-7 RUNNING
 
 ## 5. One real failure
 
-> TODO(Jamoliddin): CANDIDATE, keep only if no better team bug appears by Dec 14. TODO(Islam): confirm what you saw on Ubuntu 24.04 (GCC 13) and paste your output.
+> TODO(Islam): confirm what you saw on Ubuntu 24.04 (GCC 13) and paste your output.
 
 **What went wrong.** Compiled in strict C99 mode (`-std=c99`), the server does not build: the given `journal.h` calls `ftruncate()` (to cut off a half-written last line of `jobs.log`), and strict C99 hides that POSIX function. GCC 13 on Ubuntu 24.04 only warns about an implicit declaration; GCC 14 and later stop with an error.
 
