@@ -1,15 +1,7 @@
 # SOC 3010 Operating Systems — Term Project Report
 
 **Team 12** · Team leader: Islam · Repository: `https://github.com/islamgeniy/T12_JobRunner`\
-Code described by this report: commit `TODO(Jamoliddin): hash of the last CODE commit before report.pdf is added` (the report cannot name the commit that contains it)
-
-<!--
-  DRAFT v0.2 (Jamoliddin, 2 Dec 2026; updated by Islam, 3 Dec 2026: the server moved to Islam
-  and uses threads, function names follow docs/server.md, owners table follows OWNERS.md).
-  Rules from Details 2 §5: one PDF named report.pdf in the repo root, AT MOST 4 PAGES,
-  exactly these six headings in this order, written from what we BUILT, not what we hoped.
-  Every "> TODO" block below must be gone before export. Check the page count after export.
--->
+Code described by this report: commit `21fcadd` (the last code commit before report.pdf is added; the report cannot name the commit that contains it)
 
 ## 1. Design in one diagram
 
@@ -65,19 +57,36 @@ Anything the server does not understand gets `ERR bad request`. For a `RUNNING` 
 
 **Policy: priority with aging.** `sched_next()` in `src/scheduler.c` picks the `QUEUED` job with the highest *effective priority* = `prio + wait_seconds / 5` (`SCHED_AGING_STEP_SEC = 5` in `scheduler.h`); ties go to the smallest job number, i.e. the oldest job (FIFO). A priority-0 job gains +1 for every 5 s it waits, so after 45 s it reaches 9 and, being older, beats every newer priority-9 job: nothing starves. Pure FIFO is kept for comparison: `make clean && make POLICY=fifo`.
 
-**Trace.** Real run on TODO-date, worker with K = 1, server log `server.log`, unedited lines:
+**Trace.** Real run on 18 Dec 2026 (Ubuntu 24.04 VM, gcc 13.3.0), one worker with K = 1, produced by `bash tests/trace_policy.sh`. Server log lines are unedited; the script keeps only the `accepted`, `sched` and `sent to worker` lines:
 
 ```
-TODO(Amir): paste the real server output. The trace must show, in order:
-  1. a long job occupies the only slot (e.g. submit "sleep 5" 10 0);
-  2. several priority-0 jobs are submitted, then one priority-9 job;
-  3. the priority-9 job is dispatched BEFORE the older priority-0 jobs (priority works);
-  4. a priority-0 job that waited long enough is dispatched before a newer high one (aging works).
-Keep the command that produced it: put it in tests/ (e.g. tests/trace_policy.sh) so we can
-answer "where did the trace in your report come from?" at the fair.
+server: sched[AGING]: pick T12-1 (prio=0, wait=0s, eff=0, queued=1)
+server: job T12-1 accepted: sleep 4
+server: job T12-1 sent to worker 1 (busy 1/1)
+server: job T12-2 accepted: echo low-1
+server: job T12-3 accepted: echo low-2
+server: job T12-4 accepted: echo low-3
+server: job T12-5 accepted: echo high
+server: sched[AGING]: pick T12-5 (prio=9, wait=4s, eff=9, queued=4)
+server: job T12-5 sent to worker 1 (busy 1/1)
+server: sched[AGING]: pick T12-2 (prio=0, wait=4s, eff=0, queued=3)
+server: job T12-2 sent to worker 1 (busy 1/1)
+server: sched[AGING]: pick T12-3 (prio=0, wait=4s, eff=0, queued=2)
+server: job T12-3 sent to worker 1 (busy 1/1)
+server: sched[AGING]: pick T12-4 (prio=0, wait=4s, eff=0, queued=1)
+server: job T12-4 sent to worker 1 (busy 1/1)
+server: job T12-6 accepted: sleep 16
+server: sched[AGING]: pick T12-6 (prio=0, wait=0s, eff=0, queued=1)
+server: job T12-6 sent to worker 1 (busy 1/1)
+server: job T12-7 accepted: echo old-low
+server: job T12-8 accepted: echo new-mid
+server: sched[AGING]: pick T12-7 (prio=0, wait=16s, eff=3, queued=2)
+server: job T12-7 sent to worker 1 (busy 1/1)
+server: sched[AGING]: pick T12-8 (prio=2, wait=3s, eff=2, queued=1)
+server: job T12-8 sent to worker 1 (busy 1/1)
 ```
 
-> TODO(Jamoliddin): one sentence under the trace pointing at the lines that prove points 3 and 4.
+T12-5 (priority 9, submitted last) is picked before the older priority-0 jobs T12-2..4: priority works. T12-7 (priority 0, waited 16 s, eff = 3) is picked before the newer T12-8 (priority 2, eff = 2): aging works; without aging T12-8 would run first. (The first `pick T12-1` line comes before `T12-1 accepted` only because the dispatcher prints before the client thread does.)
 
 ## 4. Part 2: the journal
 
@@ -93,44 +102,62 @@ STATE  <id> <state>                          STATE T12-7 RUNNING
 
 **What the server does at restart, in order:**
 
-1. `journal_read_open("jobs.log")` — no file means an empty table.
-2. For every line, `apply()` it (inside `jobs_init()`): it only changes the table and never writes to the journal; an unknown line is skipped.
-3. `journal_read_close`.
-4. Every job still `RUNNING` goes back to `QUEUED` (it will run again from the start).
-5. The next id = the highest number seen + 1, so no id is issued twice.
-6. `journal_open("jobs.log")` for appending, and only then `server_listen` on the port.
+All of this is `jobs_init()` in `src/jobs.c`, called from `main` in `src/server.c` before the port is opened.
+
+1. Create `out/` if it does not exist.
+2. `journal_read_open("jobs.log")` (no file means an empty table); `apply()` every line (it only changes the table, never writes; an unknown line is skipped); `journal_read_close`.
+3. `journal_open("jobs.log")` for appending.
+4. Every job still `RUNNING` goes back to `QUEUED` through `jobs_set_state()`, so this change is journalled too (`STATE T12-2 QUEUED` below).
+5. The next id is already the highest number seen + 1: no id is issued twice.
+6. Only then `server_listen()` on the port.
 
 **A command that must not run twice:** `echo x >> counter.txt`. If the server dies while it is `RUNNING`, it is re-queued and runs again, so `counter.txt` gets the line twice. Anything that appends, sends or charges has the same problem; `echo hello` or `sort big.txt` do not.
 
-> TODO(Abdulloh): confirm the format and the restart order match `jobs.c` exactly; give the line number of the `journal_append` that runs before the answer (the examiner asks for it). Add one real `jobs.log` excerpt from row 13.
+**The line written before the answer:** `src/jobs.c:389` (`SUBMIT`, in `jobs_submit()`) and `src/jobs.c:408` (`STATE`, in `jobs_set_state()`).
+
+**Row 13, real run** (18 Dec 2026, Ubuntu 24.04 VM). `kill -9` on the server while T12-1 was `DONE 0`, T12-2 (`sleep 4`) `RUNNING` and T12-3 `QUEUED`; worker stopped with `kill -TERM`, both started again. After the restart all three answer `DONE 0`, `fetch T12-1` still prints `a`, and the next id is T12-4. The whole `jobs.log`:
+
+```
+SUBMIT T12-1 10 0 echo a
+STATE T12-1 RUNNING
+STATE T12-1 DONE 0
+SUBMIT T12-2 20 0 sleep 4
+STATE T12-2 RUNNING
+SUBMIT T12-3 10 0 echo c
+STATE T12-2 QUEUED
+STATE T12-2 RUNNING
+STATE T12-2 DONE 0
+STATE T12-3 RUNNING
+STATE T12-3 DONE 0
+SUBMIT T12-4 10 0 echo d
+STATE T12-4 RUNNING
+STATE T12-4 DONE 0
+```
+
+Line 7, `STATE T12-2 QUEUED`, is the one written at restart: T12-2 then ran again from the start.
 
 ## 5. One real failure
 
-> TODO(Islam): confirm what you saw on Ubuntu 24.04 (GCC 13) and paste your output.
-
-**What went wrong.** Compiled in strict C99 mode (`-std=c99`), the server does not build: the given `journal.h` calls `ftruncate()` (to cut off a half-written last line of `jobs.log`), and strict C99 hides that POSIX function. GCC 13 on Ubuntu 24.04 only warns about an implicit declaration; GCC 14 and later stop with an error.
+**What went wrong.** Compiled in strict C99 mode (`-std=c99`), the server does not build. Strict C99 hides every POSIX name that is not in ISO C: `getaddrinfo` and `struct addrinfo` (used by `net.h` and `protocol.c`), `O_CLOEXEC` (used by `jobs.c`) and `ftruncate`, which the given `journal.h` calls to cut off a half-written last line of `jobs.log`. Real output on our Ubuntu 24.04 VM, 18 Dec 2026:
 
 ```
 $ gcc --version | head -1
-gcc (GCC) 16.2.1 20260810
-$ gcc -Wall -std=c99 -I src -c /tmp/t.c -o /tmp/t.o
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+$ make CFLAGS="-Wall -Wextra -g -pthread -std=c99" server
+src/net.h:50:21: error: storage size of ‘hints’ isn’t known
+src/net.h:58:24: error: invalid use of undefined type ‘struct addrinfo’
+...                                                        (make exits with 2)
+$ gcc -Wall -std=c99 -I src -c /tmp/t.c -o /tmp/t.o        # t.c only includes journal.h
 In file included from /tmp/t.c:1:
-src/journal.h: In function 'journal_open':
-src/journal.h:41:9: error: implicit declaration of function 'ftruncate'; did you mean 'strncat'? [-Wimplicit-function-declaration]
-   41 |     if (ftruncate(fd, end) == -1) {
-      |         ^~~~~~~~~
+src/journal.h: In function ‘journal_open’:
+src/journal.h:41:9: warning: implicit declaration of function ‘ftruncate’; did you mean ‘strncat’? [-Wimplicit-function-declaration]
 ```
 
-**How we found the cause.** The message names `ftruncate` at `journal.h:41`. `man 2 ftruncate` lists it under POSIX feature-test macros, not ISO C; `-std=c99` turns off the GNU defaults (`_DEFAULT_SOURCE`) that make `<unistd.h>` declare it. Built without `-std=c99`, the same file compiles with no warnings. Details 2 §3 says the same: "do not add -std=c99 to your flags".
+The `journal.h` problem is the dangerous one: GCC 13 only warns about it, so it is easy to miss, and GCC 14 and later stop with an error, because they turned implicit function declarations into errors.
 
-**What we changed.** The `Makefile` uses the compiler's default mode and says why in a comment; the README warns everyone not to add the flag. `journal.h` stays unchanged, as required. Check: `make` on a fresh clone builds with no warnings (TODO: confirm on the Ubuntu VM).
+**How we found the cause.** Each message names a POSIX function, type or flag (`getaddrinfo`, `struct addrinfo`, `O_CLOEXEC`, `ftruncate` at `journal.h:41`). `man 2 ftruncate` lists it under POSIX feature-test macros, not ISO C; `-std=c99` turns off the GNU defaults (`_DEFAULT_SOURCE`) that make the system headers declare these names. Built without `-std=c99`, the same files compile with no warnings. Details 2 §3 says the same: "do not add -std=c99 to your flags".
 
-<!--
-  Backup candidate (docs/protocol.md §6): net.h's read_line() treated a half
-  line from a client that died mid-SUBMIT ("SUBMIT 10 0 sle") as a whole message, and
-  client_connect() exited with 1 instead of the required 3. Fixed by recv_line()/tcp_connect()
-  in protocol.c. Usable ONLY if Islam still has the real test output that showed it.
--->
+**What we changed.** The `Makefile` uses the compiler's default mode and says why in a comment; the README warns everyone not to add the flag. `journal.h` stays unchanged, as required. Checked on the Ubuntu 24.04 VM (gcc 13.3.0) on 18 Dec 2026: `make` builds `server`, `worker` and `client` with no warnings, and `bash tests/run_all.sh` passes rows 1–13 (`PASS=29 FAIL=0`).
 
 ## 6. Who owns what
 
