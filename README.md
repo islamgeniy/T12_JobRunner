@@ -77,5 +77,5 @@ The course allows AI tools if their use is disclosed (Syllabus). Grades are deci
 
 <!-- Keep this list honest and up to date until the upload. -->
 - Tool: Claude (Anthropic), as a study aid and coding assistant.
-- Used for: drafts of the documentation (`README.md`, `OWNERS.md`, `CONTRIBUTING.md`, `docs/protocol.md`, `docs/server.md`), drafts of the protocol and client code (`src/protocol.*`, `src/client.c`), a draft of the server (`src/server.*`), explanations of course topics.
+- Used for: drafts of the documentation (`README.md`, `OWNERS.md`, `CONTRIBUTING.md`, `docs/protocol.md`, `docs/server.md`), drafts of the protocol and client code (`src/protocol.*`, `src/client.c`), a draft of the server (`src/server.*`), the contract fix of the job table (`src/jobs.*`), the `Makefile` and drafts of the report (`report/report.md`), explanations of course topics.
 - Every component owner has gone through their code and can explain and change it at the fair.
