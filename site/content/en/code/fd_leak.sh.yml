@@ -1,0 +1,23 @@
+_file: |
+  Row 11: no **file descriptor leaks**. A descriptor is an open file, pipe or socket. A program
+  that forgets to `close` one leaks it on every job, until it hits the limit and `accept` or
+  `pipe` fail. The script counts the open descriptors of the server and the worker before and
+  after 100 jobs; the numbers must be equal.
+
+header: |
+  What a descriptor leak is and how to run the script.
+
+count_fds: |
+  Counts the open descriptors of process `$1`: on Linux every entry in `/proc/<pid>/fd` is one.
+
+start-server: |
+  Server and a worker with `K = 4`, then the "before" counts.
+
+submit-100-short-jobs-one-after: |
+  100 `echo hi` jobs one after another: 100 client connections on the server, 100 pipes and
+  forks on the worker.
+
+wait-until-the-last-job-is: |
+  Waits until the last job is `DONE 0` (at most 30 s), then 2 s more so every connection and pipe
+  is closed, counts again and compares. Equal counts prove that the server closes every client
+  socket ([[connection_thread]]) and the worker closes every pipe ([[worker.c:finish_job]]).

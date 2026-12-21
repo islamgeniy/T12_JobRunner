@@ -1,0 +1,239 @@
+_file: |
+  The worker runs jobs for the server: `./worker <server-host> <server-port> [K]`.
+
+  **Design: one thread, one `poll()` loop.** `poll()` waits on
+
+  - the server socket (`RUN` / `CANCEL` may arrive at any moment),
+  - one pipe per running job (the job's stdout + stderr),
+  - a **self-pipe**: the `SIGCHLD` and `SIGTERM` handlers write one byte into it, so `poll()`
+    wakes up immediately when a child dies or a shutdown is requested,
+
+  and its timeout is the nearest job deadline ([[poll_timeout]]). Because only this one thread
+  ever writes to the socket, a `REPORT` (a line plus raw bytes) can never be mixed with another
+  message, and no mutex is needed.
+
+  Every job: `fork` → the child puts itself in its **own process group**, sends stdout and
+  stderr into the pipe, takes stdin from `/dev/null` and `exec`s `/bin/sh -c "<command>"`
+  ([[child_exec]]). The parent reads the pipe, kills the **whole group** on timeout / cancel /
+  shutdown, remembers **why** it killed it, reaps it with `waitpid`, and sends `REPORT` once the
+  child is reaped **and** the pipe is at EOF ([[report_finished]]).
+
+MAX_K: |
+  The largest `K` accepted on the command line, 64. It mirrors [[server.h:MAX_K]]: the server
+  refuses a larger `HELLO`. It is also the size of the job slot array ([[worker.c:jobs]]) and of
+  the `poll` array in [[worker.c:main]].
+
+READ_CHUNK: |
+  How many bytes [[read_output]] reads from a job pipe per `read()` call: 64 KiB, the default
+  pipe capacity on Linux, so one call usually empties the pipe.
+
+LEFTOVER_MS: |
+  After the shell is reaped, wait at most 1 s for its pipe to reach EOF. Usually EOF comes at
+  once. But a process that escaped the job's group (for example with `setsid`) can keep the pipe
+  open forever; without this limit the job would never be reported ([[report_finished]]).
+
+SHUTDOWN_SEND_S: |
+  During shutdown, socket writes give up after 1 s (`SO_SNDTIMEO` in [[shut_down]]). The tests
+  require the whole `SIGTERM` path to finish within 2 s; a server that stopped reading must not
+  hold the worker hostage.
+
+kill_reason_t: |
+  Why **the worker** killed a job. `waitpid` only reports "killed by `SIGKILL`" — it cannot tell a
+  timeout from a cancel from a shutdown. So the worker remembers the reason when it sends the
+  signal ([[kill_job]]), and [[state_text]] turns it into the right final state:
+  `KILL_TIMEOUT` → `KILLED TIMEOUT`, `KILL_CANCEL` → `CANCELLED`,
+  `KILL_SHUTDOWN` → `KILLED SIGNAL 9`, `KILL_NONE` → the real exit status.
+
+job_t: |
+  One running job on this worker (different from the server's [[jobs.h:job_t]]):
+
+  - `id` — `"T12-7"`, copied from `RUN`;
+  - `pid` — the child, which is also its **process group id**, so `kill(-pid, …)` hits the whole job;
+  - `out_fd` — the read end of the output pipe, `-1` at EOF;
+  - `out`, `len`, `cap` — the captured output, a growing `malloc` buffer;
+  - `deadline_ms` — monotonic time when the timeout fires;
+  - `reason` — the [[kill_reason_t]];
+  - `reaped`, `status`, `reaped_ms` — what `waitpid` returned and when.
+
+  A job is reported only when `reaped` is set **and** the pipe is closed, so its output is complete.
+
+jobs: |
+  The job slots, one [[worker.c:job_t]] per slot. Only the first [[k_slots]] are used. A fixed
+  array of [[worker.c:MAX_K]] — no allocation, no locking (one thread).
+
+k_slots: |
+  `K`: how many jobs this worker runs at once (default 1). Sent to the server in `HELLO K`; the
+  server never sends more `RUN`s than that ([[least_busy_free_worker]]), and [[free_slot]] checks
+  it again just in case.
+
+server_fd: |
+  The connection to the server, open for the whole life of the worker. Marked `FD_CLOEXEC` so
+  jobs do not inherit it: a job must never be able to write into the protocol stream.
+
+self_pipe: |
+  The **self-pipe trick**. A signal handler may not do real work, but it may `write()` one byte.
+  The handlers write into `self_pipe[1]`; `poll()` watches `self_pipe[0]` and wakes up at once.
+  Both ends are non-blocking: a full pipe just means "already awake", and the main loop drains it
+  without ever blocking. This turns asynchronous signals into ordinary events of the loop.
+
+got_sigterm: |
+  Set to 1 by [[on_sigterm]]; checked at the top of every loop iteration in [[worker.c:main]].
+  `volatile sig_atomic_t` is the only type the C standard guarantees can be safely written in a
+  handler and read in normal code: `volatile` stops the compiler from caching it in a register,
+  and `sig_atomic_t` is read and written in one step.
+
+now_ms: |
+  Current time in milliseconds from `CLOCK_MONOTONIC`. Monotonic time never jumps when someone
+  changes the system clock, so a timeout of 10 s is always 10 real seconds.
+
+set_flags: |
+  Adds descriptor flags (`F_SETFD`, e.g. `FD_CLOEXEC`) and/or file status flags (`F_SETFL`,
+  e.g. `O_NONBLOCK`) to `fd`, keeping the existing ones (`get | add`).
+
+wake_main_loop: |
+  Writes one byte into [[self_pipe]], from a signal handler. It saves and restores `errno`,
+  because the handler may interrupt code that is just about to check `errno`, and `write()` would
+  overwrite it. A failed write (pipe full) is fine: the loop is already going to wake up.
+
+on_sigchld: |
+  `SIGCHLD` handler: a child changed state. It only wakes the main loop; the actual reaping
+  happens in normal code ([[reap_children]]), where calling `waitpid` and touching the job table
+  is safe.
+
+on_sigterm: |
+  `SIGTERM` handler: sets [[got_sigterm]] and wakes the main loop. The shutdown itself
+  ([[shut_down]]) runs in normal code.
+
+install_handler: |
+  Installs a handler with `sigaction`. `SA_RESTART` makes most interrupted system calls restart
+  by themselves; `poll()` is still interrupted (it returns `EINTR`), which is fine, because the
+  self-pipe wakes it anyway.
+
+find_job: |
+  The slot running job `id`, or `NULL`. Used for `CANCEL` ([[worker.c:cancel_job]]).
+
+free_slot: |
+  The first unused slot, or `NULL`. The server counts slots, so this should never be `NULL`; if
+  it is, the job is reported as failed instead of being lost ([[report_failed_start]]).
+
+running_jobs: |
+  How many slots are in use; only for the log line when the server disappears.
+
+kill_job: |
+  Kills a job's **whole process group** with `SIGKILL`: `kill(-pid, SIGKILL)`. The minus sign
+  means "the group". Why the group? `sh -c "sleep 100"` is two processes; killing only the shell
+  leaves `sleep` running (test row 4 checks that no `sleep 100` is left). The **first** reason
+  sticks: a timeout followed by `SIGTERM` is still reported as a timeout. A job that already
+  exited by itself is not touched.
+
+child_exec: |
+  Runs in the child between `fork` and `exec`, and never returns:
+
+  1. `setpgid(0, 0)` — its own process group, so [[kill_job]] reaches every process of the job;
+  2. reset `SIGPIPE`, `SIGCHLD`, `SIGTERM` to default — an **ignored** signal stays ignored after
+     `exec`, so `yes | head -1` would misbehave if `SIGPIPE` stayed ignored;
+  3. `dup2` the pipe onto stdout **and** stderr, so error messages like
+     `ls: … No such file` are captured too (test row 3);
+  4. stdin from `/dev/null` — a job never reads the worker's terminal;
+  5. `execl("/bin/sh", "sh", "-c", cmd)` — the shell handles quotes, pipes and redirections;
+  6. if `exec` fails, `_exit(127)`, the shell's code for "command not found". `_exit`, not
+     `exit`, so the child does not flush stdio buffers copied from the parent.
+
+  Every other descriptor has `FD_CLOEXEC` and closes itself in `exec`.
+
+report_failed_start: |
+  Sends a `REPORT <id> <n> DONE 127` with a short message as output for a job that could not even
+  start (no slot, `pipe` or `fork` failed). The server always gets a final state, so no job is
+  stuck as `RUNNING`.
+
+start_job: |
+  Handles `RUN <id> <timeout> <command>`:
+
+  1. parse with [[cut_word]] / [[parse_long]];
+  2. take a free slot ([[free_slot]]);
+  3. `pipe()`; the read end is `FD_CLOEXEC` + `O_NONBLOCK` (only the worker reads it, and never
+     blocks), the write end `FD_CLOEXEC` (the child's `dup2` copy stays open);
+  4. `fflush(stdout)` **before** `fork`, or unprinted log text would be printed twice;
+  5. `fork`; the child runs [[child_exec]];
+  6. the parent also calls `setpgid(pid, pid)` — whichever process runs first, the group exists
+     before anyone might kill it (a classic race);
+  7. the parent **closes the write end**, otherwise the pipe would never reach EOF;
+  8. fill the slot and compute `deadline_ms` from [[now_ms]].
+
+cancel_job: |
+  Handles `CANCEL <id>` from the server: kill the job's group with reason `KILL_CANCEL`
+  ([[kill_job]]). The `REPORT … CANCELLED` follows later, when the child is reaped. If the job is
+  not here any more, its `REPORT` was already sent and the server knows.
+
+read_output: |
+  Reads everything the pipe has now, in [[READ_CHUNK]] pieces, appending to the job's buffer,
+  which doubles in size as needed. Keeps at most [[MAX_OUTPUT]] bytes but **keeps reading and
+  dropping the rest** — if the worker stopped reading, the pipe would fill up (64 KiB) and the
+  job would block forever on `write`. EOF (`read` returns 0) means every writer has closed the
+  pipe; `EAGAIN` means "nothing more for now" (the pipe is non-blocking).
+
+state_text: |
+  The job's final state as text for `REPORT`. **This is the line that turns our timeout kill into
+  `KILLED TIMEOUT`** instead of `KILLED SIGNAL 9`: if the child died from `SIGKILL` *and* we sent
+  one, the remembered [[kill_reason_t]] wins. If the child had already exited by itself (a race
+  with the timer or a cancel), the honest answer is its real status: `DONE <exit code>`
+  (`WIFEXITED`/`WEXITSTATUS`) or `KILLED SIGNAL <n>` (`WIFSIGNALED`/`WTERMSIG`), for example
+  when someone else ran `kill -9` on it.
+
+finish_job: |
+  Sends `REPORT <id> <nbytes> <state>` followed by the output bytes, then frees the slot
+  (closes the pipe, frees the buffer, zeroes the struct). Called only when the job is complete.
+  If the send fails, the server is gone; the job is still cleaned up.
+
+on_reaped: |
+  Records what `waitpid` returned. Then it kills the job's group once more: the shell is gone,
+  but something it started in the background (`sleep 100 &`) could still be alive and hold the
+  pipe open. The job is over, so the whole group goes (harmless if empty: `ESRCH`). Finally it
+  reads whatever is still in the pipe.
+
+reap_children: |
+  The reaper from Homework 1: `waitpid(-1, &status, WNOHANG)` in a loop collects **every**
+  finished child without blocking, so there are never **zombies** (test row 10). One `SIGCHLD`
+  may stand for several dead children — signals are not queued — which is why it loops until
+  `waitpid` returns 0.
+
+report_finished: |
+  Reports every job that is completely finished: reaped **and** pipe at EOF — or reaped more than
+  [[LEFTOVER_MS]] ago (a leftover process holds the pipe; do not wait forever).
+
+check_timeouts: |
+  Kills every running job whose deadline has passed, with reason `KILL_TIMEOUT`. Jobs already
+  being killed are skipped, so a cancelled job is not re-labelled as a timeout.
+
+poll_timeout: |
+  How long `poll()` may sleep: until the nearest deadline among running jobs (or the
+  [[LEFTOVER_MS]] limit of reaped jobs), `-1` (forever) if there is none. Killed jobs need no
+  timer: their `SIGCHLD` will wake the loop. This makes the worker use **no CPU** while idle.
+
+handle_server_message: |
+  Reads one line from the server ([[recv_line]]) and dispatches `RUN` → [[start_job]],
+  `CANCEL` → [[worker.c:cancel_job]]. Returns `-1` when the server is gone (EOF or error).
+
+shut_down: |
+  The clean exit, for `SIGTERM` or when the server disappears. It never hangs:
+
+  1. socket writes give up after [[SHUTDOWN_SEND_S]];
+  2. kill every job with reason `KILL_SHUTDOWN` → its state will be `KILLED SIGNAL 9`;
+  3. reap each one with a **blocking** `waitpid` (safe: a `SIGKILL`ed process dies at once);
+  4. if the server is alive, send each `REPORT`, then `BYE`;
+  5. one more [[reap_children]] for anything left — no zombies.
+
+main: |
+  Start-up, then the event loop.
+
+  Start-up: parse `K` → line-buffer stdout (`_IOLBF`: one event per line even into a file) →
+  ignore `SIGPIPE` → create the [[self_pipe]] → install the `SIGCHLD`/`SIGTERM` handlers →
+  connect ([[tcp_connect]]; failure is exit code 3) → set `TCP_NODELAY` → send `HELLO K`.
+
+  `TCP_NODELAY` matters: a `REPORT` is two small writes (line, then output). With Nagle's
+  algorithm the second write would wait for the server's delayed ACK, about 40 ms per job.
+
+  The loop: build the `pollfd` array (self-pipe, server socket, every open job pipe) → `poll`
+  with [[poll_timeout]] → drain the self-pipe → read job output → [[reap_children]] →
+  [[check_timeouts]] → [[report_finished]] → handle a server message. [[got_sigterm]] is checked
+  at the top of each turn.

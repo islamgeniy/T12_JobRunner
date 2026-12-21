@@ -1,0 +1,12 @@
+_file: |
+  Files git must never track: things the build or a run produces, and local files that do not
+  belong in the repository.
+
+file: |
+  - `server`, `worker`, `client` — the binaries built by `make`;
+  - `jobs.log`, `out/` — the journal and the job outputs a running server writes. They are
+    run-time data, and committing them would make every test start from someone else's state;
+  - `*.o` — object files, if anyone compiles by hand;
+  - `codes_from_eClass*` — the course's sample code, kept locally only;
+  - `.DS_Store` — macOS folder metadata;
+  - `push_comments.sh`, `comments.patch` — local helper files.

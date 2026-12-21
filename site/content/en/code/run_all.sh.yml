@@ -1,0 +1,69 @@
+_file: |
+  Runs all 13 rows of the test table (Details 1 §5.4) unattended: `bash tests/run_all.sh`.
+  Rows 2–6, 12 and 13 are written here; rows 1, 7–11 are in the other scripts, which it runs at
+  the end. The final line is the total `PASS=… FAIL=…`.
+
+header: |
+  Which rows live in this file and which in the other scripts.
+
+is_running: |
+  Is process `$1` alive? `ps -o stat= -p PID` prints its state letters; empty means gone. A
+  **zombie** (state `Z`) has exited but was not reaped yet — for the test it counts as gone.
+  `${S:0:1}` is the first character of the state.
+
+wait_exit: |
+  Waits up to 2 s (four checks, 0.5 s apart) for process `$1` to exit; returns `0` if it did.
+  Used for "the server exits within 2 s after `SIGTERM`".
+
+st: |
+  Prints the first line of `client status <id>` — shorter checks.
+
+make-tmp-make-log-2-1: |
+  Builds the project first; if `make` fails, the script stops at once (no point testing old
+  binaries). The build log goes to `/tmp/make.log`.
+
+rows-2-to-6-one-server: |
+  One server and one worker with `K = 1` for rows 2–6.
+
+row-2-echo-hello: |
+  Row 2: `echo hello` must end as `DONE 0`, and `fetch` must print exactly `hello`.
+
+row-3-exit-code-and-error: |
+  Row 3: `exit 3` → `DONE 3` (the exit code is kept); `ls /nonexistent` → `DONE 2`, and its error
+  message `No such file` must be in the output — proof that **stderr** is captured too
+  ([[child_exec]]).
+
+row-4-timeout-kills-the-whole: |
+  Row 4: `sleep 100` with a 2 s timeout must be `KILLED TIMEOUT`, and `pgrep -xfc 'sleep 100'`
+  must find **no** process left — proof that the worker kills the whole process group
+  ([[kill_job]]), not only the shell.
+
+row-5-cancel-a-running-job: |
+  Row 5: cancel a running `sleep 30`. The `cancel` reply must be `CANCELLED`, the status too, and
+  no `sleep 30` may be left. This works because the server answers only after the worker's
+  `REPORT` ([[cancel_running_job]]).
+
+row-6-k-1-three-jobs: |
+  Row 6: three `sleep 3` jobs on a worker with `K = 1` must run **one at a time**. Every 0.5 s it
+  counts running `sleep 3` processes and remembers the maximum; it must never exceed 1, and all
+  three must be `DONE 0` within 12 s. `SECONDS` is bash's built-in seconds counter.
+
+row-12-sigterm-on-worker-and: |
+  Row 12: `SIGTERM` on the worker while a job runs → the job becomes `KILLED SIGNAL 9`, no
+  `sleep 30` is left, the worker exits ([[shut_down]]). Then `SIGTERM` on the server → it exits
+  within 2 s, and a new server starts on the same port at once, without `Address already in use`
+  ([[on_termination_signal]], [[server_listen]]).
+
+row-13-kill-9-on-the: |
+  Row 13, the durability test. Job A finishes, B (`sleep 4`) is running and C is queued — then
+  **`kill -9` on the server**: no handler runs, nothing is cleaned up.
+
+start-again-without-deleting-jobs-log: |
+  Row 13, second half: a new server starts **on the same `jobs.log`** (not with
+  [[start_server]], which would delete it). After the replay ([[jobs_init]]) A is still
+  `DONE 0` with output `a`, B was `RUNNING` so it went back to the queue and ran again (`DONE 0`),
+  C ran (`DONE 0`), and a new job gets a **new** id different from A, B and C.
+
+the-other-scripts-rows-1-7: |
+  Runs the other scripts (rows 1, 7–11) and counts each as one check by its exit code, then
+  prints the grand total with [[summary]].

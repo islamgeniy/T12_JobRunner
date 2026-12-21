@@ -1,0 +1,83 @@
+_file: |
+  The implementation of the wire helpers. Each function is small, but each one closes a real
+  trap of TCP and UNIX I/O: partial writes, `EINTR`, `SIGPIPE`, messages that TCP glues
+  together or splits, and numbers like `"10abc"`. All three programs link this file
+  (see [[SERVER_SRC]], [[WORKER_SRC]], [[CLIENT_SRC]]).
+
+ignore_sigpipe: |
+  Sets the action for `SIGPIPE` to `SIG_IGN` with `sigaction()`. By default, writing to a socket
+  whose other side has closed **kills the process** with `SIGPIPE`, silently. With the signal
+  ignored, `write()` returns `-1` with `errno == EPIPE` instead, and the caller decides what to
+  do: the server drops one client, the worker shuts down cleanly.
+  Called once at the start of every `main` ([[server.c:install_signal_handlers]],
+  [[worker.c:main]], [[client.c:main]]).
+
+  Note: the worker resets `SIGPIPE` back to default in the child before `exec`
+  ([[child_exec]]), because an ignored signal stays ignored across `exec`.
+
+tcp_connect: |
+  Resolves `host:port` with `getaddrinfo()` and tries each returned address in turn until
+  `connect()` succeeds. `AF_UNSPEC` means IPv4 **or** IPv6, `SOCK_STREAM` means TCP. On failure
+  every socket it opened is closed, so nothing leaks.
+
+  Why not the course's [[client_connect]] from `net.h`? That one calls `exit(1)` on error, but the
+  client contract requires **exit code 3** for "cannot connect". So this version only
+  returns `-1`, and the caller prints its own message ([[client.c:main]], [[worker.c:main]]).
+
+send_all: |
+  Writes **exactly** `n` bytes. One `write()` on a socket may send only part of the buffer (the
+  kernel's send buffer can be full), so it loops, moving the pointer forward by what was sent.
+  `EINTR` (a signal arrived during the call) is retried; any other error, typically `EPIPE`
+  after [[ignore_sigpipe]], returns `-1`. Used for raw output bytes after a length header
+  ([[do_fetch]], [[worker.c:finish_job]]) and by [[send_line]].
+
+send_line: |
+  Sends one protocol message: formats it like `printf` (`vsnprintf`), checks it, appends `\n`
+  and sends it with [[send_all]].
+
+  Two checks keep the framing safe:
+
+  - **too long** → return `-1` instead of cutting. A cut message would be a different message.
+  - **contains `\n`** → return `-1`, because the receiver would read it as two messages.
+
+  The `__attribute__((format(printf, 2, 3)))` in the header makes the compiler check the
+  format string against the arguments, like it does for `printf`.
+
+recv_line: |
+  Receives one message: reads **one byte at a time** until `\n`, stores the text without `\n`
+  and ends it with `'\0'`.
+
+  Why one byte at a time? TCP is a byte stream: one `write` on the other side is not one
+  `read` here. If we read 4096 bytes at once, we could swallow the start of the *next*
+  message (or the binary output that follows `OK <n>`). Reading byte by byte never takes more
+  than one line.
+
+  Return values: `1` = a whole line, `0` = the peer closed (a half line without `\n` is
+  **dropped**, unlike [[read_line]] from `net.h`, which would return it as if complete),
+  `-1` = error or line too long for the buffer. A trailing `\r` is removed, so manual tests
+  with `nc` that send `\r\n` still work.
+
+recv_bytes: |
+  Reads **exactly** `n` bytes, looping because `read()` may return fewer. Used when the length
+  is known in advance: the output after `REPORT <id> <nbytes>` ([[read_report]]) or after
+  `OK <nbytes>` ([[copy_output]]). If the connection closes before all bytes arrive, it returns
+  `-1`, so a truncated output is never taken as complete.
+
+parse_long: |
+  Strict text → number conversion used for **every** number that comes from outside: port,
+  timeout, priority, `K`, `<nbytes>`, job number. It wraps `strtol` and rejects what `atoi`
+  would silently accept:
+
+  - empty string,
+  - trailing garbage (`"10abc"`: `*end != '\0'`),
+  - overflow (`errno == ERANGE`),
+  - values outside `[min, max]`.
+
+  Returns `0` and stores the value, or `-1`.
+
+cut_word: |
+  Splits a message **in place** at its first space: the space becomes `'\0'`, so `line` now
+  holds the first word, and the function returns a pointer to the rest. No copying, no
+  allocation. Every parser uses it: `"SUBMIT 10 0 echo hi"` → verb `SUBMIT`, rest `10 0 echo hi`
+  → timeout `10`, rest `0 echo hi` → priority `0`, rest = the whole command (which may
+  contain spaces). Returns `NULL` if there is no space.

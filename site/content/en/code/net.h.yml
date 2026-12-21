@@ -1,0 +1,24 @@
+_file: |
+  The course's networking in three calls, given and **never changed** (Details 2 §8). The project
+  uses only [[server_listen]]. It replaces the rest with stricter versions in `protocol.c`,
+  because the given ones exit the program on errors or accept half messages.
+
+server_listen: |
+  Creates a TCP socket, sets `SO_REUSEADDR`, binds it to the port on every address
+  (`INADDR_ANY`) and starts listening with a backlog of 16. `SO_REUSEADDR` lets a new server bind
+  the same port right after the old one died, instead of waiting out the TCP `TIME_WAIT` state
+  (test row 12: "no `Address already in use`"). The server uses it as it is ([[server.c:main]]).
+
+server_accept: |
+  `accept()` that calls `exit()` on **any** error. Not used: an `EINTR` or `EMFILE` would kill the
+  whole server. The server has its own loop that survives errors ([[accept_forever]]).
+
+client_connect: |
+  Connects to `host:port` (IPv4 only) and calls `exit(EXIT_FAILURE)` (code 1) on any error. Not
+  used: the client contract needs exit code **3** for "cannot connect", so the project has
+  [[tcp_connect]], which returns `-1` and also supports IPv6.
+
+read_line: |
+  Reads one line byte by byte. Not used, because of one subtle problem: when the peer closes in
+  the middle of a line, it returns the half line as if it were a whole message. [[recv_line]]
+  drops it instead, and also reports "line too long" instead of silently cutting.

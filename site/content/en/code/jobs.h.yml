@@ -1,0 +1,40 @@
+_file: |
+  The contract of the job table with the server (`docs/server.md` §3.1). It promises three
+  things:
+
+  1. **One table** holds every job, in the server's memory.
+  2. **One function** changes a job's state: [[jobs_set_state]]. It writes the journal line
+     `jobs.log` **first**, changes the table **second**, and the caller answers the client **last**.
+  3. At start, [[jobs_init]] replays the journal and rebuilds the table; a job that was `RUNNING`
+     goes back to `QUEUED`.
+
+  **Locking rule:** the server owns [[table_lock]] and calls every table function with it held,
+  so this module has no lock of its own. The output-file functions ([[jobs_save_output]],
+  [[jobs_load_output]]) are called *without* the lock because they are slow.
+
+job_state_t: |
+  The six job states. `JOB_QUEUED` and `JOB_RUNNING` are temporary; the other four are
+  **final** ([[jobs_is_final]]): once there, a job never changes again ([[transition_ok]]).
+  The allowed moves:
+
+  ```
+  QUEUED  → RUNNING | CANCELLED
+  RUNNING → QUEUED (worker lost) | DONE | KILLED_TIMEOUT | KILLED_SIGNAL | CANCELLED
+  ```
+
+  `code` in [[jobs.h:job_t]] is meaningful for two of them: the exit code for `DONE`, the signal
+  number for `KILLED_SIGNAL`.
+
+job_t: |
+  One job record. Fields that are written to the journal: `num` (7 for `T12-7`), `state`,
+  `code`, `timeout`, `prio`, `cmd`. Fields that live **only in memory** and are reset at start:
+
+  - `submitted` — the time the job entered the table; the scheduler uses it for FIFO and
+    aging ([[wait_seconds]]). After a restart it is the restart time (the journal has no
+    timestamps);
+  - `worker` — the [[workers]] slot running it, or `-1`;
+  - `cancel_requested` — a client asked to cancel while it was `RUNNING`; decides between
+    `CANCELLED` and requeue if the worker disappears ([[release_jobs_of]]).
+
+  `cmd` is an inline array of `MAX_CMD + 1` bytes (the command plus `'\0'`), so a job is one
+  allocation and never points to other memory.

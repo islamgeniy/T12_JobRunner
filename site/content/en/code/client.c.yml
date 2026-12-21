@@ -1,0 +1,78 @@
+_file: |
+  The `client` program: **one request, one reply, exit**. It turns command-line arguments into
+  one protocol line, sends it, reads one reply line and prints it. The client knows nothing
+  about job states: the server's reply is `WORD rest`, and the client prints `rest` exactly as
+  received and maps `WORD` to an exit code ([[show_reply]]). That keeps all job logic in the
+  server.
+
+EXIT_*: |
+  The exit codes of the client contract (Details 1). A test script can read the answer from
+  `$?` without parsing text: `0` = `OK`, `1` = `NO` (already finished / not finished),
+  `2` = `UNKNOWN` id, `3` = cannot connect or connection broken, `4` = bad arguments or `ERR`
+  from the server. An `enum` gives the numbers names without using memory.
+
+MAX_ID_LEN: |
+  Longest text the client accepts as an id. Real ids are much shorter (`T12-` + up to 9
+  digits); the limit stops nonsense before it is sent. The server also cuts ids it echoes in
+  `UNKNOWN` replies to 64 characters ([[reply_unknown]]).
+
+usage: |
+  Prints the two usage lines to **stderr** (not stdout: stdout is reserved for the answer).
+  The caller then returns [[EXIT_*|EXIT_USAGE]] (4).
+
+fail_connection: |
+  Prints `client: <what>` to stderr and returns `EXIT_NOCONNECT` (3). Written so that callers
+  can do `return fail_connection("...");` in one line. Used for every "the server broke the
+  conversation" case: no reply, bad reply, output cut short.
+
+is_valid_id: |
+  Checks that an id is one word: 1..[[MAX_ID_LEN]] bytes, no spaces and no control characters
+  (every byte `> ' '`). A space would shift the fields of the request; a `\n` would split it into
+  two messages. The client does **not** check the `T12-` prefix: an unknown id is the server's
+  job, and the server answers `UNKNOWN`.
+
+wire_verb_for_id_request: |
+  Maps the user's verb to the wire verb: `status` → `STATUS`, `cancel` → `CANCEL`,
+  `fetch` → `FETCH`. A small table instead of an `if` chain; `NULL` means "unknown verb".
+  `submit` is not here because it has different arguments ([[build_submit]]).
+
+build_submit: |
+  Builds `SUBMIT <timeout> <priority> <command>` from
+  `submit "<command>" <timeout> [priority]`. Validates before sending:
+
+  - command: 1..[[MAX_CMD]] bytes, no `\n`;
+  - timeout: 1..[[MAX_TIMEOUT]] via [[parse_long]];
+  - priority: optional, 0..[[MAX_PRIORITY]], default 0.
+
+  Note the field order: on the command line the command comes first, but on the wire it is
+  **last**, because it may contain spaces and takes the rest of the line.
+
+build_request: |
+  Turns the verb and its arguments into the request line. `submit` goes to [[build_submit]];
+  `status`/`cancel`/`fetch` need exactly one valid id ([[is_valid_id]]) and become
+  `VERB <id>`. Returns `-1` for anything else, and [[client.c:main]] prints [[usage]].
+
+copy_output: |
+  After `OK <nbytes>` to a `FETCH`, copies exactly `nbytes` bytes from the socket to stdout in
+  64 KiB chunks, using [[recv_bytes]] and [[send_all]]. It writes the bytes **unchanged** (job
+  output may be binary and may not end in `\n`). Chunks keep memory small even for a 16 MiB
+  output. A connection that closes early gives `client: output cut short by server` and exit 3.
+
+show_reply: |
+  The core of the contract. Splits the reply at the first space ([[cut_word]]) and acts on the
+  first word:
+
+  | Word | Prints `rest` to | Exit |
+  |---|---|---|
+  | `OK` | stdout (for `fetch`: the output bytes via [[copy_output]]) | 0 |
+  | `NO` | stdout, or stderr for `fetch` | 1 |
+  | `UNKNOWN` | stdout | 2 |
+  | `ERR` | stderr as `client: server error: …` | 4 |
+  | anything else | `client: bad reply from server` | 3 |
+
+main: |
+  The whole client in order: ignore `SIGPIPE` ([[ignore_sigpipe]]) → check arguments
+  ([[build_request]]) → connect ([[tcp_connect]]) → send one line ([[send_line]]) → read one
+  line ([[recv_line]]) → print and choose the exit code ([[show_reply]]) → close.
+  Every failure maps to one exit code from [[EXIT_*]], so scripts like
+  [[run_all.sh:header|run_all.sh]] can test the answer with `$?`.

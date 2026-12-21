@@ -1,0 +1,37 @@
+_file: |
+  The course's journal file, given and **never changed**. A journal is an append-only text file;
+  if every change is written there before it happens, a crashed server can rebuild its state by
+  reading the file from the top. Only `jobs.c` includes it ([[jobs_init]], [[jobs_submit]],
+  [[jobs_set_state]]).
+
+JOURNAL_LINE: |
+  The longest journal line, with its `\n`: 4096 bytes. [[MAX_CMD]] is chosen so that a `SUBMIT`
+  line always fits.
+
+journal_open: |
+  Opens the journal for writing with `O_APPEND` (every write goes to the end, atomically, no
+  matter who writes) and `O_CREAT`. Then it **cuts a torn last line**: if the server died in the
+  middle of a write, the file ends without `\n`; it walks back to the last `\n` and `ftruncate`s
+  there, so the next line is not glued onto garbage.
+
+journal_append: |
+  Appends one line and waits until it is **on the disk**. Two key details:
+
+  - the line and its `\n` go out in **one `write()`**, so two writers never mix their lines;
+  - `fsync()` forces the OS to write the page cache to the disk *now*. Without it, a power loss
+    could lose a line that `write()` already "accepted".
+
+  Returns `0` only when the line is safe. That return value is what lets [[jobs_set_state]]
+  promise "journal first".
+
+journal_read_open: |
+  Opens the journal for reading. `-1` means there is no journal yet — a first start, not an error
+  ([[jobs_init]] checks with `access` whether the file exists but is unreadable).
+
+journal_next: |
+  Reads the next complete line. A last line without `\n` is the line the server was writing when
+  it died: it is **dropped**, never returned, so replay never sees a half record. A line longer
+  than the buffer is cut, not lost.
+
+journal_read_close: |
+  Closes the read descriptor after replay.

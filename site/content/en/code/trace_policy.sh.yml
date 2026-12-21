@@ -1,0 +1,21 @@
+_file: |
+  A real run that shows **priority with aging** working; its output is the trace in section 3 of
+  the report. It uses the `sched[AGING]: pick …` lines that [[sched_next]] prints.
+
+header: |
+  The plan of the two phases and where the log is left.
+
+rm-rf-jobs-log-out: |
+  A fresh server (log in `/tmp/trace_server.log`) and one worker with `K = 1`, so jobs must wait
+  and the policy has a choice.
+
+phase-1: |
+  **Priority.** `sleep 4` takes the only slot; three priority-0 jobs queue up; then one
+  priority-9 job arrives last. When the slot frees, the priority-9 job is dispatched **first**,
+  even though it is the newest.
+
+phase-2: |
+  **Aging.** `sleep 16` takes the slot; a priority-0 job waits about 16 s (effective priority
+  0 + 16/5 = 3); a priority-2 job arrives later and waits about 3 s (effective 2 + 0 = 2). The
+  **older low-priority job wins** — without aging the priority-2 job would. At the end it prints
+  only the interesting log lines (`accepted`, `sched`, `sent to worker`).

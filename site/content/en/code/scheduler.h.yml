@@ -1,0 +1,12 @@
+_file: |
+  The interface between the server and the scheduling policy (contract: `docs/server.md` §3.2).
+  The whole policy is **one function**, [[sched_next]]: given the current time, return the queued
+  job that should run next. The server's [[dispatcher_thread]] decides *when* to ask; the policy
+  decides *which* job.
+
+SCHED_AGING_STEP_SEC: |
+  Aging speed: every 5 seconds of waiting in `QUEUED` adds **+1** to a job's effective priority
+  ([[effective_priority]]). This prevents **starvation** (Details 1 §4.2): without aging, a steady
+  stream of priority-9 jobs would keep a priority-0 job waiting forever. With it, a priority-0
+  job that has waited 45 s has effective priority 9 and competes with the newest priority-9 job
+  (and wins the tie by being older). Smaller step = faster aging, closer to FIFO.

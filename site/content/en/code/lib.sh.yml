@@ -1,0 +1,46 @@
+_file: |
+  Helpers shared by every test script. Each script starts with `source tests/lib.sh`, which runs
+  this file **inside** the script's own shell, so its variables and functions become the script's.
+
+header: |
+  The file header: who owns it and how scripts use it.
+
+HOST: |
+  The address the tests use: `127.0.0.1`, the local machine.
+
+PORT: |
+  The server port for all tests: 5000.
+
+C: |
+  `./client 127.0.0.1 5000` — the prefix of every client call. Details 1 writes test commands as
+  `$C submit ...`, and with this variable the scripts read the same.
+
+PASS: |
+  Counter of checks that passed, increased by [[check]].
+
+FAIL: |
+  Counter of checks that failed. [[summary]] returns success only if it is 0.
+
+check: |
+  `check "name" "expected" "actual"` — compares two strings, prints `PASS: name` or
+  `FAIL: name (expected '…', got '…')` and counts the result. It does **not** stop on failure, so
+  one run reports every problem at once. `$((PASS + 1))` is shell arithmetic.
+
+start_server: |
+  Deletes `jobs.log` and `out/` (every test starts with an empty job table), starts `./server`
+  in the background with its output in `/tmp/server.log`, keeps its pid in `SERVER_PID` (`$!` is
+  the pid of the last background process) and sleeps 1 s so it is listening before the first
+  client connects.
+
+start_worker: |
+  Starts one `./worker` in the background. `${1:-1}` means "the first argument, or 1 if none":
+  that is `K`. The pid goes to `WORKER_PID`; 1 s sleep so it has sent `HELLO`.
+
+stop_all: |
+  Sends `SIGTERM` to the worker and the server and `wait`s for them to exit. Errors are hidden
+  (`2>/dev/null`): a process may already be gone.
+
+summary: |
+  Prints `PASS=n FAIL=m` and returns `0` only if nothing failed (`[ "$FAIL" -eq 0 ]` is the last
+  command, so its result is the function's exit code). [[run_all.sh:header|run_all.sh]] uses that
+  exit code to count whole scripts.

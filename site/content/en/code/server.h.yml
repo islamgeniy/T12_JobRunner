@@ -1,0 +1,43 @@
+_file: |
+  Limits and types of the server that are **not** part of the protocol: how many workers, how
+  long to wait, how often the dispatcher wakes. Also declares [[log_event]], the one printing
+  function that other server files (the scheduler) may use.
+
+MAX_WORKERS: |
+  At most 16 workers connected at once; the size of the [[workers]] array. A 17th `HELLO` gets
+  its connection closed ([[run_worker_session]]). A fixed array is simpler and safer than a
+  linked list: a [[worker_t]] never moves, so a pointer to it stays valid.
+
+MAX_K: |
+  The largest `K` (jobs at once) a worker may announce in `HELLO K`. Anything outside 1..64 is
+  refused by [[run_worker_session]]. The worker has its own copy of this number
+  ([[worker.c:MAX_K]]) because it does not include `server.h`.
+
+CLIENT_IDLE_SEC: |
+  A new connection that sends nothing for 30 s is closed. Set with `SO_RCVTIMEO` in
+  [[connection_thread]]. Without it, a silent `nc` would keep a thread and a descriptor
+  forever (row 8 of the tests checks that a silent client does not block others:
+  [[eight_clients.sh:row-8-a-silent-client]]).
+
+CANCEL_WAIT_SEC: |
+  How long a `CANCEL` of a running job waits for the worker's `REPORT` (5 s). If nothing
+  comes, the server marks the job `CANCELLED` itself so the client is never stuck
+  ([[cancel_running_job]], protocol §4.2).
+
+DISPATCH_TICK_SEC: |
+  The dispatcher sleeps at most 1 s even if nothing happens. Why wake when nothing changed?
+  Because **aging** depends on time alone: a waiting job's effective priority grows every
+  [[SCHED_AGING_STEP_SEC]] seconds without any event, so the dispatcher must look again
+  ([[dispatcher_thread]], [[wait_for_change]]).
+
+worker_t: |
+  One connected worker. The server keeps 16 of these in [[workers]], protected by
+  [[table_lock]] like the job table.
+
+  - `in_use` — the slot belongs to a live worker;
+  - `fd` — its socket;
+  - `id` — 1, 2, 3 … in connect order, only for log lines;
+  - `k` — how many jobs it may run at once (from `HELLO K`);
+  - `busy` — how many of its slots are taken now. `busy++` in [[dispatch]],
+    `busy--` in [[server.c:finish_job]]. A worker is free when `busy < k`
+    ([[least_busy_free_worker]]).

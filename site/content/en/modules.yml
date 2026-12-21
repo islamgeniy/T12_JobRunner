@@ -1,0 +1,40 @@
+protocol: |
+  The shared language of the three programs. `protocol.h` fixes the limits every program agrees
+  on; `protocol.c` holds the only functions allowed to read from or write to a socket. If a
+  message is framed wrongly, the bug can only be here.
+
+client: |
+  The command-line tool a user (or a test script) runs: one request, one reply, exit. Its
+  output and exit code are the **client contract** that the graders test byte for byte.
+
+server: |
+  The heart of the system: it accepts clients and workers, keeps the job table, decides when a
+  job is sent to which worker, and journals every change before telling anyone. Read
+  [Server threads and locking](../architecture/threads.md) first for the big picture.
+
+scheduler: |
+  The policy that decides **which** queued job runs next: priority with aging (or pure FIFO with
+  `make POLICY=fifo`). One function, called by the server's dispatcher with the lock held.
+
+jobs: |
+  The job table and its journal. Every job lives here; every state change goes through
+  [[jobs_set_state]], which writes `jobs.log` first. At start the table is rebuilt from the
+  journal — that is why a `kill -9` on the server loses no accepted job.
+
+worker: |
+  The program that actually runs jobs: `fork`, `exec /bin/sh -c`, a pipe for the output, a
+  process group so a timeout can kill everything, and a reaper so no zombies remain — all in one
+  thread around `poll()`.
+
+build: |
+  How the project is built (`make`) and what git ignores. Small files, but every grader's first
+  step is `make` on a clean Ubuntu.
+
+tests: |
+  Shell scripts that run the 13 rows of the test table by themselves: `bash tests/run_all.sh`.
+  [[lib.sh:header|lib.sh]] holds the shared helpers; each other script covers some rows.
+
+given: |
+  Two headers the course gave us, used **unchanged**. The project uses [[server_listen]] and the
+  whole journal API; it replaces the rest of `net.h` with stricter code in `protocol.c` — each
+  card below says why.

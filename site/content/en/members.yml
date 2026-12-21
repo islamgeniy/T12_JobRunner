@@ -1,0 +1,48 @@
+islam: |
+  Team leader. Owns the **protocol** (the message format and the send/receive helpers everyone
+  uses), the **client**, and the **server**: threads, `accept` with 8+ clients at once, worker
+  sessions, slot counting, the dispatcher (*when* a job is sent), waiting for the cancel
+  confirmation, and `SIGTERM`. Also wrote `docs/protocol.md` and `docs/server.md`, the contracts
+  the other components are built against.
+
+  Where to start: [[send_line]] and [[recv_line]] (framing), then [[connection_thread]] (how one
+  thread tells a worker from a client), then [[dispatcher_thread]] and [[cancel_running_job]].
+
+amir: |
+  Owns the **scheduling policy**: the function [[sched_next]] that decides *which* queued job runs
+  next. FIFO first, then priority with aging so low-priority jobs cannot starve. The trace from
+  [[trace_policy.sh:header|trace_policy.sh]] proves it works (report §3).
+
+  Where to start: the formula in [[effective_priority]], then [[sched_next]] and how the server
+  calls it from [[dispatcher_thread]].
+
+mirakbar: |
+  Owns the **worker**: `fork` + `exec`, the output pipe, the timeout that kills the whole process
+  group, the reason a job died (`KILLED TIMEOUT` / `CANCELLED` / `KILLED SIGNAL n`), no zombie
+  processes, and a clean exit on `SIGTERM`.
+
+  Where to start: [[start_job]] and [[child_exec]] (how a job starts), [[kill_job]] and
+  [[state_text]] (how it dies and how we know why), then the loop in [[worker.c:main]].
+
+abdulloh: |
+  Owns **durability and recovery**: the job table and job states, the one function
+  [[jobs_set_state]] for every state change, job output in `out/`, the journal `jobs.log` through
+  the given `journal.h`, and rebuilding the table at restart.
+
+  Where to start: the rules at the top of `jobs.c`, then [[jobs_set_state]], [[apply]] and
+  [[jobs_init]]; finally [[jobs_save_output]] for the atomic-file trick.
+
+jamoliddin: |
+  Owns **build and report**: the `Makefile` (`make` builds everything on a clean Ubuntu), order in
+  the repository (`.gitignore`, `README.md`), and `report.pdf` (at most 4 pages, 6 sections).
+
+  Where to start: [[CFLAGS]] and the warning about `-std=c99` in the [[Makefile:header|Makefile header]], then
+  [[ifeq-POLICY]], which switches the scheduler at build time.
+
+bulat: |
+  Owns **tests and load**: a script for "8 clients at once", a script that runs rows 1–13 by
+  itself, and checks for zombie processes and file-descriptor leaks.
+
+  Where to start: the helpers in [[lib.sh:header|lib.sh]], then
+  [[run_all.sh:row-13-kill-9-on-the|row 13]] (the durability test) and
+  [[fd_leak.sh:header|fd_leak.sh]].

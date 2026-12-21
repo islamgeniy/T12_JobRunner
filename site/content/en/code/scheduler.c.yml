@@ -1,0 +1,36 @@
+_file: |
+  The scheduling policy. Default: **priority with aging**.
+
+  `effective_priority = prio + wait_seconds / SCHED_AGING_STEP_SEC`
+
+  The queued job with the highest effective priority runs first; ties go to the smallest job
+  number, which is FIFO order. Compiling with `-DSCHED_POLICY_FIFO` (`make POLICY=fifo`, see
+  [[ifeq-POLICY]]) makes every effective priority 0, so only the FIFO tie-break is left — pure
+  FIFO for comparison and live demos. The script [[trace_policy.sh:header|trace_policy.sh]]
+  produces the trace that proves the policy works (report §3).
+
+  The file needs **no locks**: [[sched_next]] is always called by the dispatcher with
+  [[table_lock]] already held, and it only reads.
+
+wait_seconds: |
+  How long job `j` has been waiting: `now - j->submitted`, in whole seconds, never negative
+  (if the clock went backwards, it returns 0 instead of a negative wait that would *lower* the
+  priority). Note: after a server restart `submitted` is the restart time, because the journal
+  does not store submit times ([[jobs.h:job_t]]).
+
+effective_priority: |
+  The aging formula: `prio + waited / SCHED_AGING_STEP_SEC` (integer division: +1 per full
+  5 s step). Under `SCHED_POLICY_FIFO` it returns 0 for every job, so all jobs tie and the
+  oldest wins. Being `static`, the function is private to this file; the compiler can inline it.
+
+sched_next: |
+  Walks the job table ([[jobs_count]], [[jobs_at]]) and returns the `QUEUED` job with the highest
+  [[effective_priority]], breaking ties by the smallest `num` (FIFO), or `NULL` if nothing is
+  queued. It is O(n) over all jobs, which is fine for the size of this system.
+
+  It **changes nothing**: the server itself marks the chosen job `RUNNING` ([[dispatch]]). That
+  keeps the policy a pure decision and makes it easy to swap.
+
+  For every pick it prints a trace line through the server's [[log_event]], for example
+  `server: sched[AGING]: pick T12-5 (prio=0, wait=16s, eff=3, queued=2)` — exactly what
+  [[trace_policy.sh:header|trace_policy.sh]] greps for.

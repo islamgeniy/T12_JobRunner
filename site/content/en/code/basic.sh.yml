@@ -1,0 +1,39 @@
+_file: |
+  Checks that need only the server and the client, no worker: the build (row 1), unknown ids
+  (row 9), client exit code 3, a job waiting as `QUEUED`, and the server half of row 12.
+
+header: |
+  What this script covers and how to run it.
+
+is_running: |
+  Same helper as in [[run_all.sh:is_running|run_all.sh]]: is the process alive (a zombie counts as gone)?
+
+row-1-make: |
+  Row 1: `make` must succeed, and the three binaries must exist and be executable (`-x`).
+
+client-exit-code-3-server-not: |
+  No server on port 5999: the client must exit with **3** and print exactly
+  `client: cannot connect to 127.0.0.1:5999` on stderr. `2>&1 >/dev/null` is a classic trick:
+  the order matters — first stderr goes where stdout goes now (the variable), then stdout is sent
+  to `/dev/null`. Checks [[client.c:main]] and [[tcp_connect]].
+
+row-1-the-server-start-line: |
+  Row 1: the server must print `server: listening on port 5000` once ([[server.c:main]]).
+
+row-9-unknown-id: |
+  Row 9: `status T12-99999` must print `T12-99999 UNKNOWN` and exit with 2 ([[reply_unknown]],
+  [[show_reply]]).
+
+a-job-with-no-worker-stays: |
+  With no worker connected, a submitted job gets an id that starts with `T12-` and stays
+  `QUEUED` — the dispatcher has no free slot ([[least_busy_free_worker]] returns `NULL`).
+
+row-12-server-part-sigterm: |
+  Row 12, server part: after `SIGTERM` the server must be gone within 2 s.
+
+a-new-server-on-the-same: |
+  …and a new server must start on the same port at once, with no `Address already in use` in its
+  log — thanks to `SO_REUSEADDR` in [[server_listen]].
+
+cleanup: |
+  Stops everything and prints the totals ([[stop_all]], [[summary]]).

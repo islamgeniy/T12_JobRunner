@@ -1,0 +1,292 @@
+_file: |
+  The server: always running, the only program that knows all jobs. It has three kinds of
+  threads (Slides 16–19):
+
+  - **main** — rebuilds the job table from `jobs.log` ([[load_job_table]]), listens, and runs
+    the `accept()` loop ([[accept_forever]]), starting one detached thread per connection;
+  - **connection thread** ([[connection_thread]]) — reads the first line. `HELLO K` means a
+    worker: the thread serves that worker until it leaves ([[run_worker_session]]). Anything
+    else is one client request: one reply, close ([[handle_client_request]]);
+  - **dispatcher** ([[dispatcher_thread]]) — waits until a job is `QUEUED` **and** a worker has
+    a free slot, then journals `RUNNING` and sends `RUN`.
+
+  One mutex, [[table_lock]], protects the job table, the [[workers]] array **and every write to
+  a worker socket**. One condition variable, [[table_changed]], says "something changed, look
+  again". Two rules make the locking correct: never talk to a **client** while holding the lock
+  ("a lock protects data, not time"), and a `job_t *` is valid only while the lock is held —
+  after any wait, find the job again by its number.
+
+table_lock: |
+  **The** mutex of the server. Whoever holds it may read or change the job table (all `jobs_*`
+  functions), the [[workers]] array, and may write to a worker socket.
+
+  Why one big lock and not many small ones? The data is tiny and every operation is short, so
+  contention is low, and with one lock there is **no lock ordering and no deadlock**. It also
+  keeps the journal in order: since every `jobs_set_state` runs under this lock, the order of
+  lines in `jobs.log` is exactly the order of the changes (Details 2 §3).
+
+  `PTHREAD_MUTEX_INITIALIZER` initializes it at compile time, so no `pthread_mutex_init` call is
+  needed. `static`: only this file can name it; `jobs.c` relies on the server holding it.
+
+table_changed: |
+  The condition variable paired with [[table_lock]]. It is **broadcast** after every change
+  somebody might wait for: a new job ([[server.c:add_job]]), a new worker
+  ([[register_worker]]), a finished job ([[server.c:finish_job]]), a worker leaving
+  ([[unregister_worker]]).
+
+  Two threads wait on it: the dispatcher (for "a job and a free slot", in
+  [[wait_for_change]]) and a client thread cancelling a running job (for "the job is final", in
+  [[cancel_running_job]]). `broadcast`, not `signal`, because they wait for different things.
+  Every wait is **timed** and inside a loop, so a missed wake-up can only delay, never hang.
+
+workers: |
+  The array of connected workers, one [[worker_t]] per slot, at most [[MAX_WORKERS]]. A job
+  remembers its worker by **index** (`j->worker`), not by pointer, and [[slot_of]] turns a
+  pointer back into that index. Protected by [[table_lock]]. Being `static` and global, it
+  starts zeroed: every `in_use` is 0.
+
+next_worker_id: |
+  The id given to the next worker (1, 2, 3 …), used only in log lines like
+  `server: worker 2 connected, K=4`. It never goes back, so ids in the log are never confused
+  even when a slot of [[workers]] is reused. Changed only under [[table_lock]] in
+  [[register_worker]].
+
+log_event: |
+  Prints one event line `server: ...` to stdout, safe from many threads. `flockfile` /
+  `funlockfile` hold stdio's own lock around the three writes (prefix, text, `\n`), so lines of
+  two threads never interleave. `fflush` makes each line visible at once, even when stdout is
+  redirected to a file (the tests read `/tmp/server.log`). Declared in `server.h` so the
+  scheduler can print its trace lines ([[sched_next]]).
+
+parse_job_id: |
+  `"T12-7"` → `7`; anything else → `-1`. Checks the [[JOB_ID_PREFIX]], requires a digit right
+  after it (so `"T12--5"` and `"T12- 5"` fail), then uses [[parse_long]] for the number. Every
+  client request with an id starts here ([[do_status]], [[do_cancel]], [[do_fetch]]) and so does
+  a worker `REPORT` ([[do_report]]).
+
+deadline_after: |
+  Returns the absolute time "now + `seconds`" as a `struct timespec`. `pthread_cond_timedwait`
+  wants an **absolute** deadline on `CLOCK_REALTIME`, not a duration. Keeping a deadline (instead
+  of re-waiting N seconds) means spurious wake-ups in a loop do not extend the total wait
+  ([[cancel_running_job]]).
+
+wait_for_change: |
+  Sleeps on [[table_changed]] for at most `seconds`. `pthread_cond_timedwait` **atomically**
+  releases [[table_lock]] while sleeping and takes it back before returning, so other threads
+  can change the table in the meantime. Must be called with the lock held. Used by the
+  dispatcher with [[DISPATCH_TICK_SEC]].
+
+set_recv_timeout: |
+  Sets `SO_RCVTIMEO` on a socket: a blocking `read()` gives up after `seconds` and returns `-1`
+  (`EAGAIN`). `0` means wait forever. Client connections get [[CLIENT_IDLE_SEC]]; a worker
+  connection gets `0` because a worker may legitimately be quiet for hours
+  ([[run_worker_session]]).
+
+send_to_worker: |
+  Formats a message and sends it to a worker with [[send_line]]. **Must be called with
+  [[table_lock]] held.** That is what keeps messages from two threads apart: the dispatcher
+  sends `RUN`, a client thread sends `CANCEL`, and both may target the same socket. Two
+  unsynchronized `write()`s could interleave their bytes; with the lock, each line goes out
+  whole. Refuses (`-1`) if the slot is no longer `in_use`.
+
+least_busy_free_worker: |
+  Picks the connected worker with a free slot (`busy < k`) that has the **fewest** busy slots,
+  or `NULL`. Spreading jobs over the least busy worker is a simple load balance. This decides
+  **where** a job runs; [[sched_next]] decides **which** job; [[dispatcher_thread]] decides
+  **when**.
+
+slot_of: |
+  Pointer → index: `w - workers` is pointer arithmetic that gives the position of `w` in the
+  [[workers]] array. Jobs store this index in `j->worker`, which stays meaningful after the
+  pointer is gone (for example in [[release_jobs_of]]).
+
+on_termination_signal: |
+  The handler for `SIGTERM` and `SIGINT`. A signal handler may only call
+  **async-signal-safe** functions (Slide 3: "write, `_exit`, or set a flag"), so it uses raw
+  `write()` (not `printf`, which takes locks) and `_exit(0)` (not `exit`, which runs `atexit`
+  handlers and flushes stdio).
+
+  Is it safe to exit at once? Yes: every accepted job is already on disk, because each change
+  is journalled with `fsync` **before** anyone is told ([[jobs_set_state]]). The OS closes the
+  listening socket, and `SO_REUSEADDR` (set in [[server_listen]]) lets a new server bind the same
+  port immediately — row 12 of the tests checks exactly that.
+
+install_signal_handlers: |
+  Installs [[on_termination_signal]] for `SIGTERM` and `SIGINT` with `sigaction` (more portable
+  and predictable than `signal`), and ignores `SIGPIPE` via [[ignore_sigpipe]] so a client that
+  disappears mid-reply cannot kill the server.
+
+reply_unknown: |
+  Sends `UNKNOWN <id> UNKNOWN`. `%.64s` prints at most 64 characters of the id the client sent,
+  so a very long garbage id cannot make the reply longer than [[MAX_LINE]].
+
+add_job: |
+  Creates a job under the lock: [[jobs_submit]] writes the journal line **first** and only then
+  adds the job to the table. If that worked, [[table_changed]] is broadcast to wake the
+  dispatcher. Returns the new job's number, or `0` if the journal could not be written (then
+  nothing changed). The caller replies **after** this returns, so a client never receives an id
+  that is not on disk.
+
+do_submit: |
+  Handles `SUBMIT <timeout> <priority> <command>`. Splits the fields with [[cut_word]], checks
+  each with [[parse_long]] and [[MAX_CMD]], each failure with its own error reply
+  (`ERR bad timeout`, `ERR bad priority`, …). Then [[server.c:add_job]] (journal first), a log
+  line, and **last** the answer `OK T12-<n>`. The order "journal → table → reply" is the
+  durability rule of Details 2.
+
+do_status: |
+  Handles `STATUS <id>`. Under the lock it finds the job and copies its state text into a local
+  buffer ([[jobs_state_text]]); it unlocks **before** replying. Talking to a client may block
+  (a slow network), and nothing may block while holding [[table_lock]].
+
+cancel_result_t: |
+  The four outcomes of a cancel, so the decision ([[server.c:cancel_job]]) is separated from the reply
+  text ([[do_cancel]]): done, too late (already final), no such job, or the journal failed.
+
+mark_cancelled: |
+  Journals the state `CANCELLED` for a job ([[jobs_set_state]]) and turns the result into a
+  [[cancel_result_t]]. Under the lock.
+
+cancel_running_job: |
+  The hard case: the job is `RUNNING` on a worker. Steps, all under the lock:
+
+  1. set `cancel_requested = 1` (so if the worker vanishes, [[release_jobs_of]] cancels instead
+     of requeueing);
+  2. send `CANCEL <id>` to its worker ([[send_to_worker]]);
+  3. wait on [[table_changed]] until the job is final, at most [[CANCEL_WAIT_SEC]], looking the
+     job up **again** after every wake-up;
+  4. if it finished on its own just before the kill, the answer is "too late"; if no `REPORT`
+     came in time, mark it `CANCELLED` itself.
+
+  The client is answered only after the worker has really killed the process group, so a
+  `pgrep` right after `cancel` finds nothing (test row 5).
+
+cancel_job: |
+  Decides what a cancel means for job `num`, under the lock: unknown → `CANCEL_NO_SUCH_JOB`;
+  already final → `CANCEL_TOO_LATE`; `QUEUED` → cancel at once, no worker involved
+  ([[mark_cancelled]]); `RUNNING` → [[cancel_running_job]].
+
+do_cancel: |
+  Handles `CANCEL <id>`: runs [[server.c:cancel_job]] and maps each [[cancel_result_t]] to its reply —
+  `OK T12-n CANCELLED`, `NO T12-n ALREADY FINISHED`, `UNKNOWN …`, or `ERR journal`.
+
+do_fetch: |
+  Handles `FETCH <id>`. Under the lock it only checks "known?" and "final?". The output file is
+  read **without** the lock ([[jobs_load_output]]): a final job's `out/T12-<n>` never changes
+  again, and disk I/O must not block other threads. Reply: `OK <nbytes>` followed by exactly
+  `nbytes` raw bytes ([[send_all]]). A job cancelled before it ran has no file, so it gets
+  `OK 0`.
+
+handle_client_request: |
+  Dispatches one client line by its first word to [[do_submit]], [[do_status]], [[do_cancel]] or
+  [[do_fetch]]; anything else gets `ERR bad request`.
+
+report_t: |
+  A parsed `REPORT` from a worker: the id and state text (pointers into the received line, no
+  copies), the parsed state and code, and the output bytes (`malloc`'d, `len` bytes), which
+  the caller must `free`.
+
+read_report: |
+  Parses `<id> <nbytes> <state...>` and then receives the `nbytes` of output with
+  [[recv_bytes]]. `nbytes` comes **before** the state because a state has one to three words
+  (`DONE 0`, `KILLED SIGNAL 9`). `nbytes` is limited to [[MAX_OUTPUT]], so a broken worker
+  cannot make the server allocate gigabytes. Returns `-1` on any protocol error, and the caller
+  drops that worker.
+
+job_is_running_on: |
+  Under the lock: is job `num` currently assigned to worker slot `slot`? A `REPORT` for a job
+  that is not this worker's (for example a late report after the job was requeued) is ignored
+  ([[do_report]]).
+
+finish_job: |
+  Under the lock: frees the worker's slot (`busy--`, `j->worker = -1`) and journals the final
+  state with [[jobs_set_state]]. A job that is **already** final keeps its state: that happens
+  when a cancel timed out and the server already marked it `CANCELLED` (protocol §4.2).
+  Broadcasts [[table_changed]], which wakes both the dispatcher (a slot is free) and a waiting
+  cancel (the job is final).
+
+do_report: |
+  Handles `REPORT` from a worker. Order matters (Details 2 §2):
+
+  1. read the report and its output ([[read_report]]);
+  2. check it is this worker's job ([[job_is_running_on]]);
+  3. write the output to `out/T12-<n>` **without** the lock ([[jobs_save_output]]) — it may be
+     16 MiB;
+  4. then, under the lock, journal the final state ([[server.c:finish_job]]).
+
+  Output on disk *before* the `DONE` line means a crash between the two steps can never
+  leave a `DONE` job without its output.
+
+register_worker: |
+  Takes a free slot of [[workers]] for a new worker, fills it (`fd`, `id` from
+  [[next_worker_id]], `k`, `busy = 0`) and broadcasts [[table_changed]] — new free slots may let
+  the dispatcher send queued jobs at once. Returns `NULL` if all [[MAX_WORKERS]] slots are taken.
+
+release_jobs_of: |
+  A worker left. Each job it was running either becomes `CANCELLED` (if a cancel was pending —
+  the client waiting in [[cancel_running_job]] then gets its answer) or goes back to `QUEUED`
+  so another worker runs it. Under the lock. This is the server-side half of
+  "no accepted job is lost".
+
+unregister_worker: |
+  Cleans up after a worker's connection ends (BYE, EOF, error or protocol error): releases its
+  jobs ([[release_jobs_of]]), closes the socket, frees the slot and broadcasts
+  [[table_changed]] — all under the lock, so no `RUN` can be sent to a closed socket.
+
+serve_worker: |
+  The loop of a worker's connection thread: read lines with [[recv_line]] until the worker
+  leaves. `BYE` → return; `REPORT` → [[do_report]] (a broken report drops the worker);
+  anything else is logged and ignored. **Only this thread reads** this worker's socket, so no
+  lock is needed for reading.
+
+run_worker_session: |
+  The first line was `HELLO <K>`: validate `K` (1..[[server.h:MAX_K]]), take a slot
+  ([[register_worker]]), switch the receive timeout off ([[set_recv_timeout]] with 0), serve
+  the worker until it leaves ([[serve_worker]]) and clean up ([[unregister_worker]]).
+
+connection_thread: |
+  The body of every per-connection thread. The socket descriptor is passed **inside** the
+  `void *` argument (`(intptr_t)` casts), so no `malloc` is needed. It sets the idle timeout
+  ([[CLIENT_IDLE_SEC]]), reads the first line, and decides: `HELLO ` → a long worker session;
+  anything else → one client request, then `close`. Every path closes the descriptor exactly
+  once (the fd-leak test, [[fd_leak.sh:header|fd_leak.sh]], checks this).
+
+dispatch: |
+  Sends job `j` to worker `w`, under the lock. Journal **first**: [[jobs_set_state]] writes
+  `STATE T12-n RUNNING` before `RUN` leaves the server; if that fails, nothing is sent. Then it
+  records the worker slot, clears `cancel_requested`, takes a slot (`busy++`) and sends
+  `RUN <id> <timeout> <command>`. If the send fails, the worker is gone; its own connection
+  thread will notice the EOF and requeue the job ([[release_jobs_of]]).
+
+dispatcher_thread: |
+  The scheduler loop. Holding [[table_lock]], forever: find a free worker
+  ([[least_busy_free_worker]]); if there is one, ask the policy for a job
+  ([[sched_next]]); if both exist, [[dispatch]]; otherwise sleep until something changes or
+  [[DISPATCH_TICK_SEC]] passes ([[wait_for_change]]).
+
+  It does not busy-wait: while waiting, the condition variable releases the lock and the thread
+  sleeps. The timed wake-up exists only for aging.
+
+start_detached_thread: |
+  `pthread_create` + `pthread_detach`. A **detached** thread frees its own resources when it
+  ends, so nobody has to `pthread_join` it — right for connection threads that end on their
+  own. Without detach, every finished thread would leak its stack until joined.
+
+load_job_table: |
+  Rebuilds the job table from `jobs.log` **before** the server listens (Details 2 §2): no client
+  can see a half-built table. Takes [[table_lock]] around [[jobs_init]] because the `jobs.c`
+  contract says all table functions run under the lock (and [[jobs_init]] journals requeued
+  jobs).
+
+accept_forever: |
+  The main thread's `accept()` loop. Each new connection gets a detached
+  [[connection_thread]]. Errors do **not** stop the server: `EINTR` and `ECONNABORTED` are
+  retried at once; other errors (such as `EMFILE`, too many open files) are printed, then the
+  loop sleeps 100 ms so it does not spin at 100 % CPU. This is why the server does not use
+  [[server_accept]] from `net.h`, which calls `exit()` on any error.
+
+main: |
+  `./server <port>`: check the port with [[parse_long]] (1..65535), install signal handlers,
+  rebuild the table from the journal ([[load_job_table]]), listen ([[server_listen]] from
+  `net.h`, which sets `SO_REUSEADDR`), print `server: listening on port N` (the tests wait for
+  that line), start the dispatcher, then accept forever.

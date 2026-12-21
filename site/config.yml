@@ -1,0 +1,80 @@
+# Site configuration for the Team 12 code explorer.
+# gen.py reads this file. Code is always taken from the commit `pin`,
+# never from the working tree, so the site shows exactly the submitted code.
+
+repo: islamgeniy/T12_JobRunner
+pin: d6a3fe3                      # the submitted commit (Merge PR #24)
+site_url: https://islamgeniy.github.io/T12_JobRunner/
+
+# Which source files are linked into which program (from the Makefile).
+# Used to resolve which function a call refers to.
+programs:
+  server: [src/server.c, src/scheduler.c, src/jobs.c, src/protocol.c]
+  worker: [src/worker.c, src/protocol.c]
+  client: [src/client.c, src/protocol.c]
+
+members:
+  - id: islam
+    name: Islam
+    role: {en: "Team leader · Protocol, client and server", ru: "Тимлид · Протокол, клиент и сервер"}
+    modules: [protocol, client, server]
+  - id: amir
+    name: Amir
+    role: {en: "Scheduler and policy", ru: "Планировщик и политика"}
+    modules: [scheduler]
+  - id: mirakbar
+    name: Mirakbar
+    role: {en: "Worker and limits", ru: "Воркер и лимиты"}
+    modules: [worker]
+  - id: abdulloh
+    name: Abdulloh
+    role: {en: "Durability and recovery", ru: "Надёжность и восстановление"}
+    modules: [jobs]
+  - id: jamoliddin
+    name: Jamoliddin
+    role: {en: "Operations and report", ru: "Сборка и отчёт"}
+    modules: [build]
+  - id: bulat
+    name: Bulat
+    role: {en: "Testing and load", ru: "Тестирование и нагрузка"}
+    modules: [tests]
+
+# One page per module. A module groups the files one owner explains together.
+modules:
+  - id: protocol
+    owner: islam
+    title: {en: "Protocol helpers", ru: "Протокол: общие функции"}
+    files: [src/protocol.h, src/protocol.c]
+  - id: client
+    owner: islam
+    title: {en: "Client", ru: "Клиент"}
+    files: [src/client.c]
+  - id: server
+    owner: islam
+    title: {en: "Server", ru: "Сервер"}
+    files: [src/server.h, src/server.c]
+  - id: scheduler
+    owner: amir
+    title: {en: "Scheduler", ru: "Планировщик"}
+    files: [src/scheduler.h, src/scheduler.c]
+  - id: jobs
+    owner: abdulloh
+    title: {en: "Job table and journal", ru: "Таблица задач и журнал"}
+    files: [src/jobs.h, src/jobs.c]
+  - id: worker
+    owner: mirakbar
+    title: {en: "Worker", ru: "Воркер"}
+    files: [src/worker.c]
+  - id: build
+    owner: jamoliddin
+    title: {en: "Build (Makefile)", ru: "Сборка (Makefile)"}
+    files: [Makefile, .gitignore]
+  - id: tests
+    owner: bulat
+    title: {en: "Tests", ru: "Тесты"}
+    files: [tests/lib.sh, tests/run_all.sh, tests/basic.sh, tests/eight_clients.sh,
+            tests/zombies.sh, tests/fd_leak.sh, tests/trace_policy.sh]
+  - id: given
+    owner: course
+    title: {en: "Given by the course", ru: "Файлы курса"}
+    files: [src/net.h, src/journal.h]

@@ -1,0 +1,29 @@
+/* Symbol cards */
+.md-typeset .sym-meta {
+  display: inline-block;
+  font-size: .72rem;
+  color: var(--md-default-fg-color--light);
+  margin-top: -.4rem;
+}
+.md-typeset .sym-meta a { color: inherit; text-decoration: underline dotted; }
+.md-typeset .sym-rel {
+  font-size: .72rem;
+  line-height: 1.7;
+  border-left: .2rem solid var(--md-accent-fg-color);
+  padding: .3rem .8rem;
+  margin: .6rem 0 1.6rem;
+  background: var(--md-code-bg-color);
+  border-radius: .1rem;
+}
+.md-typeset h4 { border-top: 1px solid var(--md-default-fg-color--lightest); padding-top: 1.2rem; }
+.md-typeset h4 code { font-size: .95em; }
+.md-typeset .mod-meta { font-size: .8rem; margin-bottom: 1rem; }
+
+/* Long functions stay readable */
+.md-typeset pre > code { max-height: 38rem; }
+
+/* Mermaid diagrams use the full width */
+.md-typeset .mermaid { text-align: center; }
+
+/* Home page cards */
+.md-typeset .grid.cards > ul > li { border-radius: .4rem; }

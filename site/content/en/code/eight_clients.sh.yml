@@ -1,0 +1,39 @@
+_file: |
+  Rows 7 and 8: the server must serve many clients at once, and one silent client must not block
+  the others. Both are consequences of "one thread per connection" ([[accept_forever]],
+  [[connection_thread]]).
+
+header: |
+  What the script tests and how to run it.
+
+TMP: |
+  A fresh temporary folder (`mktemp -d`) where each of the eight clients writes the id it got.
+
+start-server: |
+  One server and one worker with `K = 1`.
+
+row-7-eight-clients-at-once: |
+  Row 7: start eight `submit`s in the background at the same moment, remember their pids, and
+  `wait` only for those pids (a bare `wait` would also wait for the server and the worker, which
+  never exit). The time is measured in nanoseconds with `date +%s%N`.
+
+eight-different-ids-sort-u-drops: |
+  The eight ids must all be different (`sort -u | wc -l` = 8) — ids are given out under
+  [[table_lock]], so two clients can never get the same one — and all eight replies must arrive
+  within 2 s.
+
+ask-every-job-for-its-status: |
+  Polls every job's status once a second until all eight are `DONE 0`, for at most 25 s
+  (8 × 2 s on one slot, plus margin).
+
+row-8-a-silent-client: |
+  Row 8: `nc` connects and says nothing. `sleep 15 | nc …` keeps `nc`'s input open so it does
+  not disconnect at once.
+
+while-nc-is-silent-a-normal: |
+  While `nc` is silent, a normal client must still get its id within 2 s (`timeout 2`). The
+  silent connection only blocks **its own** thread; its idle timeout ([[CLIENT_IDLE_SEC]])
+  closes it later.
+
+cleanup: |
+  Deletes the temporary folder and stops everything.

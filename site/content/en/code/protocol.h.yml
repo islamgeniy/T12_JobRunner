@@ -1,0 +1,44 @@
+_file: |
+  The one header that all three programs (`server`, `worker`, `client`) include. It fixes the
+  **shared limits** of the wire format and declares the helper functions that are the only
+  allowed way to touch a socket. The rule written at the top: *nobody calls `read()`/`write()`
+  on a socket directly*. Everything goes through [[send_line]], [[recv_line]], [[send_all]] and
+  [[recv_bytes]], so framing bugs can only live in one place.
+
+  Framing uses both classic rules (Slide 10): a message is **one line ending in `\n`**, and the
+  binary job output is sent **after a length prefix** (`OK <nbytes>` / `REPORT <id> <nbytes> ...`),
+  like HTTP's `Content-Length`.
+
+MAX_LINE: |
+  The longest message line in bytes, **including** the final `\n`. Every receive buffer
+  (`char line[MAX_LINE]`) is this size, and [[send_line]] refuses to send anything longer instead
+  of cutting it. 4096 matches `JOURNAL_LINE` in the course's `journal.h`, so a request line and a
+  journal line have the same upper bound.
+
+MAX_CMD: |
+  The longest job command in bytes. It is smaller than [[MAX_LINE]] on purpose: the journal line
+  `SUBMIT T12-<n> <timeout> <prio> <command>` must still fit into the 4095 bytes that
+  [[journal_append]] accepts. 3800 leaves about 300 bytes for the id, the numbers and the spaces.
+  Checked by the client ([[build_submit]]), by the server ([[do_submit]]) and by
+  [[jobs_submit]] — three layers, so a bad command can never reach the journal.
+
+MAX_OUTPUT: |
+  The most job output that is kept: 16 MiB. The worker stores at most this much
+  ([[read_output]] keeps reading and *dropping* the rest, so the job never blocks on a full
+  pipe), the server rejects a `REPORT` that announces more ([[read_report]]), and the job table
+  never writes more to `out/T12-<n>` ([[jobs_save_output]]).
+
+MAX_TIMEOUT: |
+  The largest allowed job timeout in seconds (1 000 000 ≈ 11.5 days); the smallest is 1.
+  [[parse_long]] uses it as the upper bound when the client, the server and the worker read a
+  timeout, so the same rule is enforced everywhere.
+
+MAX_PRIORITY: |
+  Priorities go from 0 (the default, lowest) to 9 (highest). The scheduler's aging formula in
+  [[effective_priority]] starts from this value.
+
+JOB_ID_PREFIX: |
+  Every job id is this prefix plus a number: `T12-1`, `T12-2`, … (12 is the team number). The
+  prefix lets the server reject ids of other teams at once ([[parse_job_id]], [[parse_id]]).
+  Because it is a string literal, C glues it to other literals at compile time:
+  `"SUBMIT " JOB_ID_PREFIX "%d"` becomes `"SUBMIT T12-%d"`.

@@ -1,0 +1,175 @@
+_file: |
+  The job table, the job states and the journal (Part 2 of the project). The journal `jobs.log`
+  is a text file with one line per event:
+
+  ```
+  SUBMIT T12-7 10 0 sort big.txt      id, timeout, priority, command
+  STATE T12-7 RUNNING
+  STATE T12-7 DONE 0
+  ```
+
+  Three rules make "no accepted job is lost" true:
+
+  1. **Write first**: [[journal_append]] (which calls `fsync`) runs *before* the table changes.
+  2. [[apply]] only changes the table and **never** writes the journal — so replaying the
+     journal at start does not write every line a second time.
+  3. The caller answers the client only *after* [[jobs_submit]] returned a job or
+     [[jobs_set_state]] returned 0.
+
+  Only this file includes the course's `journal.h`.
+
+JL: |
+  Size of a line buffer: 4096 bytes, the journal's maximum line (4095) plus `'\0'`. Matches
+  `JOURNAL_LINE` in `journal.h`.
+
+MAX_JOBS: |
+  Capacity of the job table: 100 000 jobs. The table is a fixed array of **pointers** ([[jobs.c:jobs]]),
+  so it costs 800 KB of pointers, not 100 000 full records.
+
+OUT_DIR: |
+  The folder where each finished job's output is stored as one file, `out/T12-<n>`. Created by
+  [[jobs_init]] if missing.
+
+jobs: |
+  The job table: an array of pointers, filled in id order. **Every job is its own `calloc`**, so
+  a `job_t *` never moves while the server runs (a growing array of structs would move them on
+  `realloc`). The table only grows; jobs are never removed, because ids must never be reused
+  and `STATUS` must work for old jobs.
+
+njobs: |
+  How many entries of [[jobs.c:jobs]] are used. [[jobs_count]] returns it, [[jobs_at]] checks
+  against it.
+
+next_num: |
+  The number the next submitted job will get. Replay sets it to "highest id in the journal + 1"
+  ([[apply]]), so ids continue after a restart and **an id is never issued twice** — even if the
+  journal write for it fails, the number is used up ([[jobs_submit]]).
+
+jfd: |
+  The journal's file descriptor, opened for appending by [[jobs_init]] (with `O_APPEND` inside
+  [[journal_open]]). `-1` until then, and every writer checks it, so a server that failed to open
+  the journal can never pretend to save a job.
+
+parse_uint: |
+  Reads 1..9 decimal digits and nothing else — no sign, no spaces, no overflow possible (9 digits
+  always fit in an `int`). Stores the value and a pointer just past the digits, so the caller can
+  check what follows (`' '` between fields, `'\0'` at the end). Stricter than `strtol` on purpose:
+  the journal is our own format, and anything unexpected means a damaged line that must be
+  skipped, not guessed.
+
+final_state: |
+  `1` for the four final states (`DONE`, `KILLED_TIMEOUT`, `KILLED_SIGNAL`, `CANCELLED`),
+  `0` for `QUEUED`/`RUNNING`.
+
+transition_ok: |
+  The state machine in four lines. From `QUEUED`: only to `RUNNING` or `CANCELLED`. From
+  `RUNNING`: back to `QUEUED` (worker lost / restart) or to any final state. From a final state:
+  **nothing**. Both [[jobs_set_state]] and [[apply]] call it, so the same rules hold live and
+  during replay — a duplicated or out-of-order line in the journal cannot revive a finished job.
+
+state_to_text: |
+  State → the exact text used on the wire, in the journal and by `client status`:
+  `QUEUED`, `RUNNING`, `DONE 3`, `KILLED TIMEOUT`, `KILLED SIGNAL 9`, `CANCELLED`.
+  One function for all three uses guarantees they never differ.
+
+parse_id: |
+  `"T12-7"` → `7`. Stricter than the server's [[parse_job_id]]: it also rejects a leading zero
+  (`T12-07`), so every job has exactly one spelling in the journal. Returns `-1` otherwise.
+
+jobs_is_final: |
+  Public wrapper: is this job in a final state? `NULL`-safe. Used by the server to decide
+  whether `FETCH` may read output ([[do_fetch]]) and whether a cancel is too late
+  ([[server.c:cancel_job]]).
+
+jobs_state_text: |
+  Writes a job's state text into the caller's buffer ([[state_to_text]]). The server copies it
+  under the lock and replies after unlocking ([[do_status]]).
+
+jobs_parse_state: |
+  The reverse of [[jobs_state_text]]: text → state and code. Accepts exactly the six forms; for
+  `DONE n` and `KILLED SIGNAL n` the number must be digits to the end ([[parse_uint]]). Used for
+  two inputs that come from outside the table: a worker's `REPORT` ([[read_report]]) and journal
+  lines during replay ([[apply]]).
+
+jobs_count: |
+  The number of jobs in the table ([[njobs]]). With [[jobs_at]] it lets the scheduler and the
+  server loop over all jobs without seeing the array.
+
+jobs_at: |
+  The `i`-th job in id order, or `NULL` if `i` is out of range.
+
+jobs_find: |
+  Finds a job by number. The usual case is instant: ids are given out 1, 2, 3 … so job `n` is
+  at index `n-1`. If ids have gaps (a journal write failed and used up a number), it falls back
+  to a linear search. Returns `NULL` for a number that was never issued.
+
+add_job: |
+  Adds a new `QUEUED` record: `calloc`, fill the fields, `worker = -1`, `submitted = now`,
+  append the pointer to [[jobs.c:jobs]]. Refuses a duplicate id or a full table. Called only
+  from [[apply]], never directly by the server — so a job can only enter the table through a
+  journal line.
+
+apply: |
+  Changes the table according to **one journal line**, and never writes the journal. Two forms:
+
+  - `SUBMIT <id> <timeout> <prio> <command>` → parse every field strictly, move
+    [[next_num]] past this id, [[jobs.c:add_job]];
+  - `STATE <id> <state>` → find the job, parse the state ([[jobs_parse_state]]), and change it
+    only if [[transition_ok]] allows it.
+
+  Any line it does not understand is **skipped**, not fatal: a damaged journal still restores
+  every good line. The same function serves the live path ([[jobs_submit]], [[jobs_set_state]]
+  call it right after writing) and the replay at start ([[jobs_init]]), so the table after a
+  restart is exactly what the live server had.
+
+jobs_init: |
+  Start-up, called once by the server before it listens ([[load_job_table]]):
+
+  1. create `out/` ([[OUT_DIR]]) if needed;
+  2. **replay**: read `jobs.log` from the top with [[journal_read_open]] / [[journal_next]] and
+     [[apply]] every line. No file means an empty table (first start), not an error;
+  3. open the journal for appending ([[journal_open]], which also cuts a torn last line);
+  4. every job that was `RUNNING` goes back to `QUEUED` — and that change is journalled, too.
+
+  It does **not** lock [[table_lock]] itself: the server already holds it, and locking a normal
+  mutex twice from one thread would deadlock forever (the comment in the code warns about that).
+
+jobs_submit: |
+  Creates a new job. Validates everything again (timeout, priority, command, table size) — the
+  table trusts nobody. Then:
+
+  1. take the next number (`next_num++`) — used up even if the write fails;
+  2. build `SUBMIT T12-<n> <timeout> <prio> <cmd>`;
+  3. **[[journal_append]]** — on disk, with `fsync`;
+  4. [[apply]] the same line to the table;
+  5. return the job; only now may the server send the id to the client.
+
+  Returns `NULL` and changes nothing if anything fails.
+
+jobs_set_state: |
+  **The one function that changes a state** — every state change in the whole system goes
+  through here. Checks [[transition_ok]], builds `STATE T12-<n> <state text>`, writes it with
+  [[journal_append]] **first**, then [[apply]]s it. If the write fails, it returns `-1` and the
+  table is unchanged, so memory and disk never disagree. `code` is kept only for `DONE` and
+  `KILLED_SIGNAL`.
+
+output_path: |
+  Builds the file name of a job's output: `out/T12-<n>`.
+
+jobs_save_output: |
+  Writes a job's output so that a crash can never leave a half file under the real name:
+
+  1. write everything to `out/T12-<n>.tmp` (looping over partial writes, retrying `EINTR`);
+  2. `fsync` the file — the data is on the disk, not only in the page cache;
+  3. `rename` the temp file to the real name — **atomic**: other readers see either no file or
+     the whole file;
+  4. `fsync` the folder, so the new name itself survives a power loss (best effort).
+
+  On any error the temp file is removed. Output longer than [[MAX_OUTPUT]] is cut to the limit.
+  Called by the server *before* journalling the final state ([[do_report]]), without the lock.
+
+jobs_load_output: |
+  Reads `out/T12-<n>` into a new `malloc`'d buffer (the caller frees it) and returns its size.
+  `fstat` gives the size first, so one allocation is enough. Returns `NULL` when there is no file,
+  for example for a job cancelled while `QUEUED`; the server then sends `OK 0`
+  ([[do_fetch]]). `O_CLOEXEC` on every `open` keeps descriptors from leaking into children.

@@ -1,0 +1,60 @@
+_file: |
+  `make` builds the three programs `./server`, `./worker`, `./client` in the repository root on a
+  clean Ubuntu with `build-essential`. Each program is one `gcc` call over its source files, so
+  there are no `.o` files to go stale. Every program depends on **all** headers, so changing any
+  `.h` rebuilds everything — slightly slower, never wrong.
+
+header: |
+  The file header: the owner, what `make` produces, and an important warning — **do not add
+  `-std=c99`**. Strict C99 hides POSIX functions like `ftruncate`, which the course's `journal.h`
+  uses ([[journal_open]]); GCC 14 and later then stop with an error.
+
+CC: |
+  The compiler: `gcc`.
+
+CFLAGS: |
+  Compiler flags. `-Wall -Wextra` turn on most warnings (the project builds with none); `-g` keeps
+  debug information for `gdb`; `-pthread` compiles **and** links with POSIX threads, which the
+  server needs.
+
+ifeq-POLICY: |
+  Chooses the scheduling policy at build time. `make POLICY=fifo` adds `-DSCHED_POLICY_FIFO`, and
+  the preprocessor then compiles the FIFO branch of [[effective_priority]] instead of aging. The
+  default build is priority with aging. Run `make clean` first so the server is really rebuilt.
+
+S: |
+  The source folder, `src`, so the lists below stay short.
+
+HDRS: |
+  Every header in `src/` (`$(wildcard ...)`). Listed as a prerequisite of each program, so
+  editing any header rebuilds it.
+
+SERVER_SRC: |
+  The files linked into `./server`: the server, the scheduler, the job table and the protocol
+  helpers. These four files form the "server" program that the call graph uses.
+
+WORKER_SRC: |
+  The files linked into `./worker`: the worker and the protocol helpers.
+
+CLIENT_SRC: |
+  The files linked into `./client`: the client and the protocol helpers.
+
+all: |
+  The first rule is the default: plain `make` builds all three programs.
+
+server: |
+  Builds `./server`: `$@` is the target name. It is rebuilt when any server source or any header
+  is newer than the binary.
+
+worker: |
+  Builds `./worker` the same way.
+
+client: |
+  Builds `./client` the same way.
+
+clean: |
+  `make clean` deletes the three binaries.
+
+.PHONY: |
+  Tells `make` that `all` and `clean` are not files. Without it, a file named `clean` in the
+  folder would make `make clean` think there is nothing to do.

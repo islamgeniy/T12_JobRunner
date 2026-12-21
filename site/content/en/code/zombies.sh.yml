@@ -1,0 +1,22 @@
+_file: |
+  Row 10: no **zombie** processes. A zombie is a child that has exited but whose parent has not
+  called `wait` for it yet; it keeps a slot in the process table. The script runs jobs that end in
+  every possible way, then looks for children in state `Z`.
+
+header: |
+  What a zombie is and how to run the script.
+
+start-server: |
+  One server and one worker with `K = 4`, so the jobs run in parallel.
+
+jobs-that-end-in-different-ways: |
+  Four jobs that end differently: normal exit (`echo hello`), an exit code (`exit 3`), killed by
+  timeout (`sleep 100` with 2 s), cancelled by the client (`sleep 30`). Then 5 s for everything
+  to end.
+
+ps-lists-the-children-of-the: |
+  `ps -o stat= --ppid $WORKER_PID` lists the states of the worker's children; `grep -c '^Z'`
+  counts zombies. Must be 0 — the worker's reaper ([[reap_children]]) collects every child.
+
+the-server-should-have-none-either: |
+  The server must have no zombie children either (it never forks), then stop and print totals.
